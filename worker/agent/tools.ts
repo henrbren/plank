@@ -6,9 +6,10 @@ import { activityStatement } from "../lib/activity";
 import { all, first } from "../lib/db";
 import { emailConfigured, emailLayout, sendEmail } from "../lib/email";
 import { escapeHtml, parseJson, truncate } from "../lib/util";
-import { DOCUMENT_KINDS, type EntityLink, type ToolGroup } from "../../shared/types";
+import { DOCUMENT_KINDS, TAG_COLORS, type EntityLink, type ToolGroup } from "../../shared/types";
 import { componentSchema, createComponent, getComponent, listComponents, updateComponent } from "../services/components";
 import { documentPatchSchema, listDocuments, readDocumentText, searchDocuments, updateDocument } from "../services/documents";
+import { createTag, getTag, linkDocuments, listTags, tagsByName, updateTag } from "../services/documentTags";
 import {
   buildingSchema,
   createBuilding,
@@ -141,6 +142,7 @@ const TOOLS: ToolDef[] = [
           building_id: idProp("bygg som søket skal avgrenses til"),
           property_id: idProp("eiendom som søket skal avgrenses til"),
           kind: { type: "string", enum: Object.keys(DOCUMENT_KINDS) },
+          tag_id: idProp("mappen søket skal avgrenses til (fra list_document_tags)"),
           limit: { ...int, description: "Maks antall dokumenter (standard 10)" },
         },
         required: ["query"],
@@ -151,6 +153,7 @@ const TOOLS: ToolDef[] = [
         building_id: i.building_id ?? (i.property_id ? null : ctx.scope.building_id),
         property_id: i.property_id ?? (i.building_id ? null : ctx.scope.property_id),
         kind: i.kind,
+        tag_id: i.tag_id,
         limit: i.limit ?? 10,
       });
       return {
@@ -203,7 +206,8 @@ const TOOLS: ToolDef[] = [
     label: () => "Lister dokumenter",
     tool: {
       name: "list_documents",
-      description: "Lister dokumenter med metadata (tittel, type, NS 3451, plassering, sammendrag). Kan filtreres på plassering, komponent og type.",
+      description:
+        "Lister dokumenter med metadata (tittel, type, NS 3451, plassering, mapper, sammendrag). Kan filtreres på plassering, komponent, type og mappe. ai_read=false betyr at AI ikke har lest dokumentet ennå.",
       input_schema: {
         type: "object",
         properties: {
@@ -213,11 +217,13 @@ const TOOLS: ToolDef[] = [
           room_id: idProp("rommet"),
           component_id: idProp("komponenten"),
           kind: { type: "string", enum: Object.keys(DOCUMENT_KINDS) },
+          tag_id: idProp("mappen (fra list_document_tags)"),
         },
       },
     },
     run: async (ctx, i) => {
-      const hasFilter = i.building_id || i.property_id || i.floor_id || i.room_id || i.component_id;
+      const hasFilter = i.building_id || i.property_id || i.floor_id || i.room_id || i.component_id || i.tag_id;
+      const tagNames = new Map((await listTags(ctx.env, ctx.orgId)).map((t) => [t.id, t.name]));
       const docs = await listDocuments(ctx.env, ctx.orgId, {
         building_id: i.building_id ?? (hasFilter ? null : ctx.scope.building_id),
         property_id: i.property_id ?? (hasFilter ? null : ctx.scope.property_id),
@@ -225,6 +231,7 @@ const TOOLS: ToolDef[] = [
         room_id: i.room_id,
         component_id: i.component_id,
         kind: i.kind,
+        tag_id: i.tag_id,
         limit: 200,
       });
       const rows = docs.map((d) => ({
@@ -239,6 +246,8 @@ const TOOLS: ToolDef[] = [
         component: d.extracted?.component ?? null,
         supplier: d.extracted?.supplier ?? null,
         summary: d.summary ? truncate(d.summary, 200) : null,
+        folders: (d.tag_ids ?? []).map((id) => tagNames.get(id)).filter(Boolean),
+        ai_read: d.ai === "done",
         uploaded: new Date(d.created_at).toISOString().slice(0, 10),
       }));
       return { content: json(rows), summary: `${rows.length} dokumenter` };
@@ -272,6 +281,93 @@ const TOOLS: ToolDef[] = [
       const d = await updateDocument(ctx.env, ctx.orgId, String(document_id), parsed);
       await logAgent(ctx, "document.updated", "document", d.id, `Oppdaterte ${d.title}`);
       return { content: json({ ok: true, id: d.id, title: d.title, kind: d.kind, ns3451: d.ns3451 }), summary: d.title, link: { type: "document", id: d.id, label: d.title } };
+    },
+  },
+
+  {
+    group: "documents",
+    label: () => "Henter dokumentmappene",
+    tool: {
+      name: "list_document_tags",
+      description:
+        "Lister mappene dokumentene er sortert i (etiketter – et dokument kan ligge i flere). Med id, navn, beskrivelse av hva som hører hjemme der og antall dokumenter. Bruk tag_id i list_documents og search_documents for å se innholdet.",
+      input_schema: { type: "object", properties: {} },
+    },
+    run: async (ctx) => {
+      const tags = await listTags(ctx.env, ctx.orgId);
+      const rows = tags.map((t) => ({ id: t.id, name: t.name, description: t.description, documents: t.document_count, ai_sorts: t.auto }));
+      return { content: rows.length ? json(rows) : "Ingen mapper ennå. Lag en med save_document_tag.", summary: `${rows.length} mapper` };
+    },
+  },
+  {
+    group: "documents_write",
+    label: (i) => (i.tag_id ? "Endrer en mappe" : `Lager mappen «${truncate(String(i.name ?? ""), 40)}»`),
+    tool: {
+      name: "save_document_tag",
+      description:
+        "Oppretter eller endrer en dokumentmappe. Beskrivelsen sier hva som hører hjemme i mappen – med ai_sorts=true legger AI nye dokumenter som passer der automatisk. Uten tag_id opprettes en ny mappe.",
+      input_schema: {
+        type: "object",
+        properties: {
+          tag_id: idProp("mappen som skal endres (utelat for ny)"),
+          name: { type: "string", description: "Kort navn, f.eks. «Brannsikkerhet»" },
+          description: { type: "string", description: "Én setning om hva som hører hjemme i mappen" },
+          color: { type: "string", enum: Object.keys(TAG_COLORS) },
+          ai_sorts: { type: "boolean", description: "AI sorterer nye dokumenter hit (standard true)" },
+        },
+      },
+    },
+    run: async (ctx, i) => {
+      const actor = { type: "agent" as const, id: ctx.agent.id, name: ctx.agent.name };
+      const input = {
+        name: typeof i.name === "string" ? i.name.trim().slice(0, 60) : undefined,
+        description: typeof i.description === "string" ? i.description.slice(0, 600) : undefined,
+        color: typeof i.color === "string" && i.color in TAG_COLORS ? (i.color as keyof typeof TAG_COLORS) : undefined,
+        auto: typeof i.ai_sorts === "boolean" ? i.ai_sorts : undefined,
+      };
+      const tag = i.tag_id
+        ? await updateTag(ctx.env, ctx.orgId, String(i.tag_id), input, actor)
+        : input.name
+          ? await createTag(ctx.env, ctx.orgId, { ...input, name: input.name }, actor)
+          : null;
+      if (!tag) return { content: "Oppgi name for å lage en ny mappe.", summary: "Mangler navn", isError: true };
+      return { content: json({ ok: true, id: tag.id, name: tag.name }), summary: tag.name };
+    },
+  },
+  {
+    group: "documents_write",
+    label: (i) => (i.remove ? "Tar dokumenter ut av en mappe" : "Legger dokumenter i en mappe"),
+    tool: {
+      name: "tag_documents",
+      description:
+        "Legger dokumenter i en mappe, eller tar dem ut med remove=true. Oppgi mappen med tag_id eller tag_name. Med tag_name opprettes mappen hvis den ikke finnes.",
+      input_schema: {
+        type: "object",
+        properties: {
+          document_ids: { type: "array", items: { type: "string" }, description: "Dokumentene (maks 500)" },
+          tag_id: idProp("mappen"),
+          tag_name: { type: "string", description: "Navn på mappen, hvis du ikke har id" },
+          remove: { type: "boolean", description: "Ta dokumentene ut av mappen i stedet" },
+        },
+        required: ["document_ids"],
+      },
+    },
+    run: async (ctx, i) => {
+      const actor = { type: "agent" as const, id: ctx.agent.id, name: ctx.agent.name };
+      const ids = (Array.isArray(i.document_ids) ? i.document_ids : [i.document_ids]).map(String).filter(Boolean).slice(0, 500);
+      if (ids.length === 0) return { content: "Oppgi minst ett dokument.", summary: "Ingen dokumenter", isError: true };
+      const tag = i.tag_id
+        ? await getTag(ctx.env, ctx.orgId, String(i.tag_id))
+        : i.tag_name
+          ? (await tagsByName(ctx.env, ctx.orgId, [String(i.tag_name)], !i.remove, actor))[0]
+          : undefined;
+      if (!tag) return { content: "Oppgi tag_id eller tag_name.", summary: "Mangler mappe", isError: true };
+      const res = await linkDocuments(ctx.env, ctx.orgId, tag.id, ids, { remove: Boolean(i.remove), actor });
+      return {
+        content: json({ ok: true, tag_id: tag.id, tag: tag.name, changed: res.changed }),
+        summary: `${i.remove ? "Tok ut" : "La"} ${ids.length} ${i.remove ? "fra" : "i"} «${tag.name}»`,
+        link: ids.length === 1 ? { type: "document", id: ids[0]!, label: tag.name } : undefined,
+      };
     },
   },
 
@@ -1467,6 +1563,8 @@ export async function renderEmailMarkdown(env: Env, orgId: string, md: string): 
 /** Verktøy som endrer data – brukere med lesetilgang får dem ikke */
 const WRITE_TOOLS = new Set([
   "update_document",
+  "save_document_tag",
+  "tag_documents",
   "create_location",
   "update_location",
   "save_component",

@@ -7,6 +7,7 @@ import { parseJson } from "../lib/util";
 import { queryIfcElements } from "../routes/ifc";
 import { listComponents } from "./components";
 import { listDocumentTexts, listDocuments, searchDocuments } from "./documents";
+import { listTags } from "./documentTags";
 import { getBuildingStructure, laftStatus, listBuildings, listDocuments as listLaftDocuments, listWorkOrders, resolveLaftBuildingId, searchLaft, workOrderDashboard } from "./laft";
 import { getBuilding, getTree, listProperties } from "./portfolio";
 import { listTasks } from "./tasks";
@@ -84,10 +85,13 @@ async function readShare(env: Env, orgId: string, name: string, params: Record<s
         property_id: str(params, "property_id"),
         kind: str(params, "kind", 40),
         component_id: str(params, "component_id"),
+        tag_id: str(params, "tag"),
         q: str(params, "q", 200),
       });
     case "documents.search":
-      return searchDocuments(env, orgId, str(params, "q", 200) ?? "", { building_id: str(params, "building_id"), limit: 20 });
+      return searchDocuments(env, orgId, str(params, "q", 200) ?? "", { building_id: str(params, "building_id"), tag_id: str(params, "tag"), limit: 20 });
+    case "documents.tags":
+      return listTags(env, orgId);
     case "documents.texts":
       return listDocumentTexts(env, orgId);
     case "ifc.models":

@@ -15,8 +15,9 @@ Ressurser:
 - "buildings.get" {id} → bygg med floors (room_count, room_area) og stats
 - "components.list" {building_id?, property_id?, floor_id?, room_id?, ns3451?, q?, service_due_before?} → [{id, name, ns3451, tfm, category, manufacturer, supplier, model, installed_at, warranty_until, service_interval_months, last_service_at, next_service_at, condition, building_id, building_name, floor_name, room_name}]
 - "tasks.list" {status?: "open"|"all"|"done", type?, building_id?, due_before?} → [{id, title, description, type, status, priority, due_date, building_name, component_name, created_at}]
-- "documents.list" {building_id?, kind?} → [{id, title, kind, ns3451, summary, building_id, building_name, created_at, extracted}]
-- "documents.search" {q, building_id?} → [{document_id, title, kind, snippet, building_name}]
+- "documents.list" {building_id?, kind?, tag?} → [{id, title, kind, ns3451, summary, building_id, building_name, created_at, extracted, tag_ids, ai}]. tag er en mappe-ID og gir bare dokumentene i mappen. ai er "done" når AI har lest dokumentet.
+- "documents.search" {q, building_id?, tag?} → [{document_id, title, kind, snippet, building_name}]
+- "documents.tags" {} → [{id, name, color, description, document_count}] dokumentmappene. color er et navn (stone, red, orange, amber, green, teal, blue, violet, pink) – vis det som en liten prikk, ikke som bakgrunn.
 - "documents.texts" {} → [{id, text}] utdrag fra starten og slutten av dokumentteksten, til firmanavn og datoer. Ikke hele dokumentet.
 - "ifc.models" {building_id?} → IFC-modeller med stats.by_type og stats.by_storey
 - "ifc.elements" {building_id?, type?, storey?, q?, limit?} → [{guid, ifc_type, name, storey, props}]
@@ -141,7 +142,7 @@ Organisasjon: ${opts.orgName}. Dagens dato står i <kontekst> i hver brukermeldi
 Pulten er køen for bolig og næring, sortert på frist og deretter beløp. Porteføljen er byggene leieforholdene ligger på. Oppgaver er befaring, klargjøring og avvik.
 Drift, kart, dokumenter, komponenter og sider vises først når de er satt opp med update_modules.`
       : `## Om Plank
-Data er organisert som eiendom → bygg → etasje → rom. Komponenter er tekniske anlegg og utstyr med NS 3451-kode, TFM-merking, produsent, leverandør, serviceintervall, siste/neste service og tilstandsgrad (TG0–TG3 etter NS 3424). Dokumenter fra Boligmappa, LAFT og opplasting klassifiseres når teksten er lest: type, NS 3451, leverandør og service trekkes ut, og anlegget legges inn som komponent når bygget er kjent. Felt som allerede er fylt inn, blir ikke skrevet over. Oppgaver dekker vedlikehold, avvik, kontroller og dokumentasjonsmangler.`,
+Data er organisert som eiendom → bygg → etasje → rom. Komponenter er tekniske anlegg og utstyr med NS 3451-kode, TFM-merking, produsent, leverandør, serviceintervall, siste/neste service og tilstandsgrad (TG0–TG3 etter NS 3424). Dokumenter fra Boligmappa, LAFT og opplasting klassifiseres når teksten er lest: type, NS 3451, leverandør og service trekkes ut, og anlegget legges inn som komponent når bygget er kjent. Felt som allerede er fylt inn, blir ikke skrevet over. Dokumenter kan ligge i mapper (etiketter, et dokument kan ligge i flere): list_document_tags viser dem, og tag_id avgrenser list_documents og search_documents. Mapper med beskrivelse sorteres automatisk av AI når nye dokumenter leses. Oppgaver dekker vedlikehold, avvik, kontroller og dokumentasjonsmangler.`,
 
     `## Arbeidsmåte
 - Svar på norsk (bokmål) med mindre brukeren skriver på et annet språk.

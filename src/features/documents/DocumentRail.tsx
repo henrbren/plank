@@ -6,10 +6,12 @@ import type { Agent, ChatEvent, Conversation, Document, FocusContext, StoredMess
 import { DOCUMENT_KINDS } from "@shared/types";
 import { api, streamPost } from "@/lib/api";
 import { useOrgQuery } from "@/lib/app";
-import { formatBytes, formatDate, formatDateTime, formatOrgNr } from "@/lib/format";
+import { formatBytes, formatDateTime } from "@/lib/format";
 import { DocStatus } from "@/components/domain";
 import { cn, IconButton, KeyValues } from "@/components/ui";
 import { AssistantTurn, toItems, toolLabel, UserBubble, type Item, type Part } from "@/features/chat/transcript";
+import { DocumentAiCard } from "./ai";
+import { DocumentTagEditor } from "./tags";
 
 /** Samtaler her er egne, så de ikke bytter ut samtalen i agentpanelet. */
 const threads = new Map<string, string>();
@@ -38,6 +40,8 @@ export function DocumentRail({
   error?: string | null;
   onClose?: () => void;
 }) {
+  const [ask, setAsk] = useState<{ text: string; nonce: number } | null>(null);
+  const nonce = useRef(0);
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-panel">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-3">
@@ -54,43 +58,33 @@ export function DocumentRail({
         {!doc && !error && !loading && <p className="text-[13px] text-muted">Velg et dokument.</p>}
         {doc && (
           <>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="min-w-0 text-[14.5px] leading-snug font-semibold">{doc.title}</h2>
-            </div>
+            <h2 className="min-w-0 text-[14.5px] leading-snug font-semibold break-words">{doc.title}</h2>
             <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-muted">
               <span>{DOCUMENT_KINDS[doc.kind]}</span>
-              {doc.status !== "ready" && <DocStatus status={doc.status} error={doc.error} />}
+              {doc.status === "error" && <DocStatus status={doc.status} error={doc.error} />}
+            </div>
+            <div className="mt-3">
+              <DocumentAiCard doc={doc} onAsk={(text) => setAsk({ text, nonce: ++nonce.current })} />
             </div>
             <section className="mt-4">
-              <h3 className="mb-1.5 text-[11.5px] font-semibold tracking-wide text-muted uppercase">Sammendrag</h3>
-              {doc.summary ? (
-                <p className="text-[13.5px] leading-relaxed break-words text-ink-2">{doc.summary}</p>
-              ) : (
-                <p className="text-[13px] leading-relaxed text-muted">
-                  {doc.status === "processing"
-                    ? "Teksten leses. Sammendraget kommer når den er ferdig."
-                    : doc.status === "error"
-                      ? doc.error || "Teksten kunne ikke leses."
-                      : "Ingen sammendrag er lagret for denne filen."}
-                </p>
-              )}
+              <h3 className="mb-1.5 text-[11.5px] font-semibold tracking-wide text-muted uppercase">Mapper</h3>
+              <DocumentTagEditor docId={doc.id} tagIds={doc.tag_ids ?? []} />
             </section>
             <section className="mt-4">
               <h3 className="mb-2 text-[11.5px] font-semibold tracking-wide text-muted uppercase">Detaljer</h3>
-              <KeyValues items={metaItems(orgId, doc)} />
+              <KeyValues items={detailItems(orgId, doc)} />
             </section>
           </>
         )}
       </div>
-      {doc && <DocumentChat orgId={orgId} docId={doc.id} title={doc.title} />}
+      {doc && <DocumentChat orgId={orgId} docId={doc.id} title={doc.title} ask={ask} />}
     </div>
   );
 }
 
-function metaItems(orgId: string, doc: Document): [string, ReactNode][] {
-  const x = doc.extracted;
+/** Sted og fil. Det AI har lest ut, står i AI-kortet. */
+export function detailItems(orgId: string, doc: Document): [string, ReactNode][] {
   const items: [string, ReactNode][] = [];
-  if (doc.ns3451) items.push(["NS 3451", doc.ns3451]);
   if (doc.building_id) {
     items.push([
       "Bygg",
@@ -105,35 +99,37 @@ function metaItems(orgId: string, doc: Document): [string, ReactNode][] {
         {doc.property_name}
       </Link>,
     ]);
-  }
-  if (doc.component_id) {
+  } else items.push(["Sted", "Uten plassering"]);
+  if (doc.component_id && !doc.extracted?.component) {
     items.push([
       "Komponent",
       <Link key="c" className="hover:underline" to={`/o/${orgId}/components/${doc.component_id}`}>
-        {x?.component || "Åpne komponenten"}
+        Åpne komponenten
       </Link>,
     ]);
   }
-  if (x?.supplier) items.push(["Leverandør", x.supplier_org_nr ? `${x.supplier} · ${formatOrgNr(x.supplier_org_nr)}` : x.supplier]);
-  if (x?.manufacturer) items.push(["Produsent", x.model ? `${x.manufacturer} ${x.model}` : x.manufacturer]);
-  else if (x?.model) items.push(["Modell", x.model]);
-  if (x?.serial_number) items.push(["Serienr.", x.serial_number]);
-  if (x?.tfm) items.push(["TFM", x.tfm]);
-  if (x?.installed_at) items.push(["Installert", formatDate(x.installed_at)]);
-  if (x?.warranty_until) items.push(["Garanti til", formatDate(x.warranty_until)]);
-  if (x?.last_service_at) items.push(["Siste service", formatDate(x.last_service_at)]);
-  if (x?.service_interval_months) items.push(["Intervall", `Hver ${x.service_interval_months}. måned`]);
-  const named = new Set([x?.supplier, x?.manufacturer].filter(Boolean));
-  const others = (x?.parties ?? []).filter((party) => party.name && !named.has(party.name));
-  if (others.length) items.push(["Andre", others.map((party) => `${party.name} (${party.role})`).join(", ")]);
+  if (doc.ns3451 && doc.ai !== "done") items.push(["NS 3451", doc.ns3451]);
   items.push(["Fil", doc.filename]);
   if (doc.size) items.push(["Størrelse", formatBytes(doc.size)]);
-  if (doc.text_chars) items.push(["Tegn", new Intl.NumberFormat("nb-NO").format(doc.text_chars)]);
+  if (doc.text_chars) items.push(["Tekst", `${new Intl.NumberFormat("nb-NO").format(doc.text_chars)} tegn`]);
   items.push(["Lastet opp", formatDateTime(doc.created_at)]);
   return items;
 }
 
-export function DocumentChat({ orgId, docId, title, className }: { orgId: string; docId: string; title: string; className?: string }) {
+export function DocumentChat({
+  orgId,
+  docId,
+  title,
+  className,
+  ask,
+}: {
+  orgId: string;
+  docId: string;
+  title: string;
+  className?: string;
+  /** Spørsmål fra snarveiene i AI-kortet. Sendes når nonce endres. */
+  ask?: { text: string; nonce: number } | null;
+}) {
   const qc = useQueryClient();
   const agents = useOrgQuery<Agent[]>("/agents");
   const agent = pickAgent(agents.data);
@@ -277,6 +273,15 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
       void qc.invalidateQueries({ queryKey: ["org", orgId, "/conversations"] });
     }
   };
+
+  const lastAsk = useRef(0);
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    if (!ask || ask.nonce === lastAsk.current) return;
+    lastAsk.current = ask.nonce;
+    void sendRef.current(ask.text);
+  }, [ask]);
 
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {

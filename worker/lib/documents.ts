@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { DOCUMENT_KINDS, type DocumentExtract, type DocumentKind } from "../../shared/types";
+import { DOCUMENT_KINDS, type DocumentAiState, type DocumentExtract, type DocumentKind } from "../../shared/types";
 import { logActivity } from "./activity";
 import { callClaude, claudeConfigured, textOf } from "./anthropic";
 import { all, first, insert, update } from "./db";
@@ -159,6 +159,35 @@ export function isIfc(filename: string): boolean {
   return extOf(filename) === "ifc";
 }
 
+/** Kan AI lese denne filtypen? PDF, Office, bilder og tekst kan leses. Tegninger (DWG) og arkiver kan ikke. */
+export function aiReadable(filename: string, mime = ""): boolean {
+  const ext = extOf(filename);
+  if (TEXT_EXT.includes(ext) || TOMARKDOWN_EXT.includes(ext)) return true;
+  if (!ext) return mime === "application/pdf" || mime.startsWith("image/") || mime.startsWith("text/");
+  return false;
+}
+
+export interface AiStateInput {
+  kind: string;
+  filename: string;
+  mime: string;
+  status: string;
+  summary: string | null;
+  ai_queued_at: number | null;
+  analyzed_at: number | null;
+  has_extract: number | boolean | null;
+}
+
+/** Hvor langt AI har kommet med dokumentet. Se DocumentAiState. */
+export function aiStateOf(d: AiStateInput): DocumentAiState {
+  if (d.kind === "ifc" || isIfc(d.filename)) return "model";
+  if (d.status === "processing") return "processing";
+  if (d.ai_queued_at) return "queued";
+  if (d.status === "error") return "error";
+  if (d.analyzed_at || d.has_extract || d.summary) return "done";
+  return aiReadable(d.filename, d.mime) ? "todo" : "unreadable";
+}
+
 /** Deler tekst i biter på avsnittsgrenser */
 export function chunkText(text: string): string[] {
   const paras = text.split(/\n{2,}/);
@@ -298,12 +327,58 @@ export async function extractText(env: Env, orgId: string, filename: string, mim
   return null;
 }
 
-/** Klassifiserer dokumentet og trekker ut leverandør, anlegg og service. Bare det som står i teksten. */
-export async function classifyDocument(env: Env, orgId: string, filename: string, text: string): Promise<DocumentExtract | null> {
+/** Mappe AI kan sortere dokumentet inn i */
+export interface TagCandidate {
+  id: string;
+  name: string;
+  description: string | null;
+}
+
+export interface Classification {
+  extract: DocumentExtract | null;
+  /** Mappene AI mener dokumentet hører hjemme i. Bare ID-er fra kandidatene. */
+  tagIds: string[];
+}
+
+/** Leser «tags» fra JSON-svaret. Godtar ID eller navn, men bare mapper som var foreslått. */
+export function parseTagPicks(raw: string, candidates: TagCandidate[]): string[] {
+  if (candidates.length === 0) return [];
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(match[0]);
+  } catch {
+    return [];
+  }
+  const picks = (parsed as { tags?: unknown })?.tags;
+  if (!Array.isArray(picks)) return [];
+  const byId = new Map(candidates.map((t) => [t.id, t.id]));
+  const byName = new Map(candidates.map((t) => [t.name.trim().toLocaleLowerCase("nb"), t.id]));
+  const out = new Set<string>();
+  for (const pick of picks) {
+    if (typeof pick !== "string") continue;
+    const id = byId.get(pick.trim()) ?? byName.get(pick.trim().toLocaleLowerCase("nb"));
+    if (id) out.add(id);
+    if (out.size >= 6) break;
+  }
+  return [...out];
+}
+
+/** Klassifiserer dokumentet og trekker ut leverandør, anlegg og service. Bare det som står i teksten. Sorterer også i mapper. */
+export async function classifyDocument(env: Env, orgId: string, filename: string, text: string, tags: TagCandidate[] = []): Promise<Classification | null> {
   if (!claudeConfigured(env) || text.trim().length < 40 || (await aiPause(env, orgId))) return null;
   const kinds = Object.entries(DOCUMENT_KINDS)
     .map(([k, v]) => `${k} (${v})`)
     .join(", ");
+  const folders = tags.slice(0, 60);
+  const tagPart = folders.length
+    ? `
+- "tags": liste med id-ene til mappene under som dokumentet tydelig hører hjemme i. Tom liste hvis ingen passer. Ikke gjett.
+
+Mapper (id: navn – hva som hører hjemme der):
+${folders.map((t) => `- ${t.id}: ${t.name}${t.description ? ` – ${t.description.slice(0, 300)}` : ""}`).join("\n")}`
+    : "";
   const res = await callClaude(env, {
     model: "claude-haiku-5-5",
     max_tokens: 2500,
@@ -336,12 +411,29 @@ Returner JSON:
 - "warranty_until": garantien utløper YYYY-MM-DD, eller null
 - "last_service_at": dato for siste service eller kontroll i dokumentet YYYY-MM-DD, eller null
 - "service_interval_months": heltall, eller null
-- "parties": liste med opptil seks { "role": "leverandør" | "produsent" | "entreprenør" | "service", "name", "org_nr" } som faktisk er nevnt`,
+- "parties": liste med opptil seks { "role": "leverandør" | "produsent" | "entreprenør" | "service", "name", "org_nr" } som faktisk er nevnt${tagPart}`,
       },
     ],
   });
   await recordUsage(env, { orgId, model: "claude-haiku-5-5", usage: res.usage, source: "document" });
-  return parseModelExtract(textOf(res.content));
+  const raw = textOf(res.content);
+  return { extract: parseModelExtract(raw), tagIds: parseTagPicks(raw, folders) };
+}
+
+/** Mappene AI sorterer i: de med beskrivelse og automatikk på */
+export async function autoTagCandidates(env: Env, orgId: string): Promise<TagCandidate[]> {
+  return all<TagCandidate>(env.DB, `SELECT id, name, description FROM document_tags WHERE org_id = ? AND auto = 1 ORDER BY name LIMIT 60`, orgId);
+}
+
+/** Legger dokumentet i mappene AI valgte. En mappe noen har tatt dokumentet ut av (source = removed), røres ikke. */
+export async function applyAiTags(env: Env, orgId: string, docId: string, tagIds: string[]): Promise<void> {
+  if (tagIds.length === 0) return;
+  const t = now();
+  await env.DB.batch(
+    tagIds.map((tagId) =>
+      env.DB.prepare(`INSERT OR IGNORE INTO document_tag_links (document_id, tag_id, org_id, source, created_at) VALUES (?, ?, ?, 'ai', ?)`).bind(docId, tagId, orgId, t),
+    ),
+  );
 }
 
 interface ProcessRow {
@@ -491,10 +583,11 @@ async function placeInRegister(env: Env, doc: ProcessRow, prev: DocumentExtract 
 }
 
 /**
- * Full behandling etter opplasting: tekstuttrekk → indeksering → klassifisering → FDV-register.
+ * Full behandling etter opplasting: tekstuttrekk → indeksering → klassifisering → mapper → FDV-register.
  * Kjøres for opplasting, Boligmappa og LAFT. Nettleseren trenger ikke være åpen.
+ * Med reuseText brukes teksten som allerede er hentet ut, så bare AI-lesingen kjøres på nytt.
  */
-export async function processDocument(env: Env, docId: string): Promise<void> {
+export async function processDocument(env: Env, docId: string, opts: { reuseText?: boolean } = {}): Promise<void> {
   const doc = await first<ProcessRow>(
     env.DB,
     `SELECT id, org_id, title, filename, mime, r2_key, kind, ns3451, summary, extracted, component_id, building_id, floor_id, room_id FROM documents WHERE id = ?`,
@@ -503,25 +596,34 @@ export async function processDocument(env: Env, docId: string): Promise<void> {
   if (!doc) return;
   try {
     if (isIfc(doc.filename)) {
-      await env.DB.prepare(`UPDATE documents SET status = 'stored', kind = 'ifc', error = NULL, updated_at = ? WHERE id = ?`).bind(now(), docId).run();
+      await env.DB.prepare(`UPDATE documents SET status = 'stored', kind = 'ifc', error = NULL, ai_queued_at = NULL, updated_at = ? WHERE id = ?`).bind(now(), docId).run();
       return;
     }
-    const obj = await env.FILES.get(doc.r2_key);
-    if (!obj) throw new Error("Filen finnes ikke i lagringen");
-    const bytes = await obj.arrayBuffer();
-    const text = await extractText(env, doc.org_id, doc.filename, doc.mime, bytes);
+    let text: string | null = null;
+    if (opts.reuseText) {
+      const stored = await first<{ content: string }>(env.DB, `SELECT content FROM document_text WHERE document_id = ?`, docId);
+      if (stored?.content && stored.content.trim().length > 20) text = stored.content;
+    }
+    const reused = text !== null;
+    if (!text) {
+      const obj = await env.FILES.get(doc.r2_key);
+      if (!obj) throw new Error("Filen finnes ikke i lagringen");
+      const bytes = await obj.arrayBuffer();
+      text = await extractText(env, doc.org_id, doc.filename, doc.mime, bytes);
+    }
     if (!text || text.trim().length === 0) {
-      await env.DB.prepare(`UPDATE documents SET status = 'stored', error = NULL, updated_at = ? WHERE id = ?`).bind(now(), docId).run();
+      await env.DB.prepare(`UPDATE documents SET status = 'stored', error = NULL, ai_queued_at = NULL, updated_at = ? WHERE id = ?`).bind(now(), docId).run();
       return;
     }
-    const chars = await indexDocumentText(env, doc, text);
+    const chars = reused ? text.length : await indexDocumentText(env, doc, text);
 
-    let cls: DocumentExtract | null = null;
+    let result: Classification | null = null;
     try {
-      cls = await classifyDocument(env, doc.org_id, doc.filename, text);
+      result = await classifyDocument(env, doc.org_id, doc.filename, text, await autoTagCandidates(env, doc.org_id));
     } catch (err) {
       console.warn("Klassifisering feilet", err);
     }
+    const cls = result?.extract ?? null;
     const prev = parseStoredExtract(doc.extracted);
     const guessed = kindOf(null, doc.filename);
     const title = cls?.title && (doc.title === doc.filename || doc.title === doc.filename.replace(/\.[^.]+$/, "") || doc.title === prev?.title) ? cls.title.slice(0, 200) : doc.title;
@@ -542,19 +644,89 @@ export async function processDocument(env: Env, docId: string): Promise<void> {
       extracted = JSON.stringify(stored);
     }
 
+    const t = now();
     await env.DB.prepare(
-      `UPDATE documents SET status = 'ready', error = NULL, text_chars = ?, title = ?, kind = ?, ns3451 = ?, summary = ?, extracted = ?, component_id = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE documents SET status = 'ready', error = NULL, text_chars = ?, title = ?, kind = ?, ns3451 = ?, summary = ?, extracted = ?, component_id = ?,
+              analyzed_at = CASE WHEN ? THEN ? ELSE analyzed_at END, ai_queued_at = NULL, updated_at = ? WHERE id = ?`,
     )
-      .bind(chars, title, kind, ns3451, summary, extracted, componentId, now(), docId)
+      .bind(chars, title, kind, ns3451, summary, extracted, componentId, cls ? 1 : 0, t, t, docId)
       .run();
     if (title !== doc.title) await reindexTitle(env, docId, title);
+    if (result?.tagIds.length) await applyAiTags(env, doc.org_id, docId, result.tagIds).catch((err) => console.warn("Kunne ikke legge dokumentet i mapper", docId, err));
     await publishSuppliersForOrg(env, doc.org_id).catch((err) => console.error("Leverandørside feilet", err));
   } catch (err) {
     console.error("Dokumentbehandling feilet", docId, err);
-    await env.DB.prepare(`UPDATE documents SET status = 'error', error = ?, updated_at = ? WHERE id = ?`)
+    await env.DB.prepare(`UPDATE documents SET status = 'error', error = ?, ai_queued_at = NULL, updated_at = ? WHERE id = ?`)
       .bind(String((err as Error)?.message ?? err).slice(0, 500), now(), docId)
       .run();
   }
+}
+
+// ─── AI-kø ───────────────────────────────────────────────────────────────────
+
+/** En behandling som har stått lenger enn dette, regnes som avbrutt og kan tas opp igjen. */
+const STALE_PROCESSING_MS = 4 * 60_000;
+/** Så mange dokumenter leses samtidig per kjøring */
+const AI_PARALLEL = 3;
+
+/**
+ * Tar neste dokument i AI-køen. Oppdateringen er betinget, så to kjøringer aldri tar samme dokument.
+ * Returnerer null når køen er tom.
+ */
+async function claimQueued(env: Env, orgId: string): Promise<string | null> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const t = now();
+    const row = await first<{ id: string }>(
+      env.DB,
+      `SELECT id FROM documents
+       WHERE org_id = ? AND ai_queued_at IS NOT NULL AND (status != 'processing' OR updated_at < ?)
+       ORDER BY ai_queued_at, created_at LIMIT 1`,
+      orgId,
+      t - STALE_PROCESSING_MS,
+    );
+    if (!row) return null;
+    const res = await env.DB.prepare(
+      `UPDATE documents SET status = 'processing', error = NULL, updated_at = ?
+       WHERE id = ? AND ai_queued_at IS NOT NULL AND (status != 'processing' OR updated_at < ?)`,
+    )
+      .bind(t, row.id, t - STALE_PROCESSING_MS)
+      .run();
+    if ((res.meta?.changes ?? 0) > 0) return row.id;
+  }
+  return null;
+}
+
+/** Tømmer køen når AI er på pause, så dokumentene ikke blir stående som «i kø». */
+async function releaseQueue(env: Env, orgId: string): Promise<void> {
+  await env.DB.prepare(`UPDATE documents SET ai_queued_at = NULL WHERE org_id = ? AND ai_queued_at IS NOT NULL AND status != 'processing'`).bind(orgId).run();
+}
+
+/**
+ * Leser dokumenter fra AI-køen til tiden er ute. Returnerer true hvis det står flere igjen.
+ * Kalles fra forespørselen (waitUntil), køen og cron.
+ */
+export async function drainDocumentQueue(env: Env, orgId: string, budgetMs: number): Promise<boolean> {
+  const deadline = Date.now() + budgetMs;
+  const worker = async () => {
+    while (Date.now() < deadline) {
+      if (!claudeConfigured(env) || (await aiPause(env, orgId))) {
+        await releaseQueue(env, orgId);
+        return;
+      }
+      const id = await claimQueued(env, orgId);
+      if (!id) return;
+      await processDocument(env, id, { reuseText: true });
+    }
+  };
+  await Promise.all(Array.from({ length: AI_PARALLEL }, worker));
+  const left = await first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM documents WHERE org_id = ? AND ai_queued_at IS NOT NULL`, orgId);
+  return (left?.n ?? 0) > 0;
+}
+
+/** Organisasjoner med dokumenter i AI-køen (for cron) */
+export async function orgsWithQueuedDocuments(env: Env): Promise<string[]> {
+  const rows = await all<{ org_id: string }>(env.DB, `SELECT DISTINCT org_id FROM documents WHERE ai_queued_at IS NOT NULL LIMIT 50`);
+  return rows.map((r) => r.org_id);
 }
 
 /** Gjør om brukerens søkestreng til en trygg FTS5-spørring (prefikssøk per ord) */

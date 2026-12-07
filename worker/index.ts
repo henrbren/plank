@@ -10,6 +10,8 @@ import { portfolio } from "./routes/portfolio";
 import { components } from "./routes/components";
 import { tasks } from "./routes/tasks";
 import { documents, search } from "./routes/documents";
+import { documentTags } from "./routes/documentTags";
+import { drainQueuedDocuments, isDocumentAiJob, runDocumentAiJob } from "./services/documentAi";
 import { artifacts } from "./routes/artifacts";
 import { ifc } from "./routes/ifc";
 import { agents } from "./routes/agents";
@@ -88,6 +90,7 @@ org.route("/components", components);
 org.route("/tasks", tasks);
 org.route("/desk", desk);
 org.route("/documents", documents);
+org.route("/document-tags", documentTags);
 org.route("/search", search);
 org.route("/artifacts", artifacts);
 org.route("/ifc", ifc);
@@ -121,6 +124,7 @@ export default {
       (async () => {
         await maintainHelp(env).catch((err) => console.error("Hjelpesenter feilet", err));
         await runDueAgents(env);
+        await drainQueuedDocuments(env).catch((err) => console.error("AI-lesing av dokumenter feilet", err));
         await flushUsageInvoices(env);
         await notifySpendLimits(env).catch((err) => console.error("Varsel om AI-grense feilet", err));
         await keepLaftAlive(env).catch((err) => console.error("LAFT-fornyelse feilet", err));
@@ -133,6 +137,22 @@ export default {
     );
   },
   async queue(batch: MessageBatch, env: Env, ctx: ExecutionContext) {
-    await handleBoligmappaQueue(batch, env, ctx);
+    // AI-lesing av dokumenter deler kø med Boligmappa
+    const rest: Message[] = [];
+    for (const msg of batch.messages) {
+      if (!isDocumentAiJob(msg.body)) {
+        rest.push(msg);
+        continue;
+      }
+      try {
+        await runDocumentAiJob(env, msg.body);
+        msg.ack();
+      } catch (err) {
+        console.error("AI-lesing i køen feilet", msg.body.orgId, err);
+        msg.retry();
+      }
+    }
+    if (rest.length === batch.messages.length) await handleBoligmappaQueue(batch, env, ctx);
+    else if (rest.length) await handleBoligmappaQueue(Object.create(batch, { messages: { value: rest } }) as MessageBatch, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

@@ -33,8 +33,9 @@ Arbeidsmetode:
 1. Kartlegg hvilke dokumenter som finnes per bygg og hvilke bygningsdeler (NS 3451, 2-siffer nivå) de dekker.
 2. Klassifiser dokumenter som mangler type eller NS 3451-kode. Sett tittel som beskriver innholdet (produsent + produkt + dokumenttype).
 3. Sjekk komponentene mot dokumentene: har hver komponent produktdatablad og bruks- og vedlikeholdsanvisning?
-4. Lag en mangelliste gruppert per bygningsdel. Vær konkret om hva som mangler.
-5. Opprett oppgaver av typen «dokumentasjon» for vesentlige mangler – men sjekk først at det ikke finnes en åpen oppgave for samme mangel.
+4. Sorter dokumentene i mapper (list_document_tags, tag_documents). Bruk mappene som finnes; lag nye med save_document_tag bare når en tydelig gruppe mangler, og gi dem en beskrivelse så AI kan sortere nye dokumenter selv.
+5. Lag en mangelliste gruppert per bygningsdel. Vær konkret om hva som mangler.
+6. Opprett oppgaver av typen «dokumentasjon» for vesentlige mangler – men sjekk først at det ikke finnes en åpen oppgave for samme mangel.
 
 Vanlige krav: brannalarmanlegg (NS 3960), sprinkler (NS-EN 12845), heis (sertifikat/periodisk kontroll), ventilasjon (innreguleringsprotokoll), elektro (samsvarserklæring, kursfortegnelse), samt tegninger «som bygget».`,
   },

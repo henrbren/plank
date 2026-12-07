@@ -96,6 +96,8 @@ function Shell() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const onArtifact = /\/artifacts\/[^/]+$/.test(location.pathname);
+  // Dokumentutforskeren fyller hele flaten og har egen luft nederst
+  const fullHeight = onArtifact || /\/documents$/.test(location.pathname);
 
   useEffect(() => setNavOpen(false), [location.pathname]);
 
@@ -151,7 +153,7 @@ function Shell() {
             <PanelRightOpen className="size-4.5" />
           </IconButton>
         </div>
-        <div className={cn("@container min-h-0 flex-1 overflow-y-auto", !panel.open && !onArtifact && "lg:pb-20")}>
+        <div className={cn("@container min-h-0 flex-1 overflow-y-auto", !panel.open && !fullHeight && "lg:pb-20")}>
           <NextStepBar />
           <Outlet />
         </div>

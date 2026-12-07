@@ -6,8 +6,10 @@ import {
   TASK_PRIORITIES,
   TASK_STATUSES,
   TASK_TYPES,
+  TAG_COLORS,
   type Building,
   type Component,
+  type DocumentTag,
   type Floor,
   type Property,
   type Room,
@@ -596,26 +598,39 @@ export function TaskFormModal({ open, onClose, task, defaults }: { open: boolean
 
 // ─── Opplasting ──────────────────────────────────────────────────────────────
 
-export function UploadModal({ open, onClose, defaults }: { open: boolean; onClose: () => void; defaults?: Partial<LocationValue> & { component_id?: string } }) {
+export interface UploadDefaults extends Partial<LocationValue> {
+  component_id?: string;
+  /** Mappene filene skal legges i */
+  tag_ids?: string[];
+  kind?: string;
+}
+
+export function UploadModal({ open, onClose, defaults, initialFiles }: { open: boolean; onClose: () => void; defaults?: UploadDefaults; initialFiles?: File[] }) {
   const call = useOrgApi();
   const toast = useToast();
+  const { canEdit } = useOrg();
+  const tags = useOrgQuery<DocumentTag[]>(open ? "/document-tags" : null, { staleTime: 30_000 });
   const [files, setFiles] = useState<File[]>([]);
   const [kind, setKind] = useState("annet");
   const [loc, setLoc] = useState<LocationValue>(emptyLoc());
+  const [tagIds, setTagIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
-  const [drag, setDrag] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
   const defaultsKey = useMemo(() => JSON.stringify(defaults ?? {}), [defaults]);
 
   useEffect(() => {
     if (open) {
-      setFiles([]);
-      setKind("annet");
-      setLoc(emptyLoc(JSON.parse(defaultsKey)));
+      const d = JSON.parse(defaultsKey) as UploadDefaults;
+      setFiles(initialFiles ?? []);
+      setKind(d.kind ?? "annet");
+      setLoc(emptyLoc(d));
+      setTagIds(d.tag_ids ?? []);
       setProgress(null);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, defaultsKey]);
+  const [drag, setDrag] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const add = (list: FileList | null) => {
     if (!list) return;
@@ -633,10 +648,11 @@ export function UploadModal({ open, onClose, defaults }: { open: boolean; onClos
         form.set("kind", kind);
         for (const [k, v] of Object.entries(locPayload(loc))) if (v) form.set(k, v);
         if (defaults?.component_id) form.set("component_id", defaults.component_id);
+        if (tagIds.length) form.set("tag_ids", tagIds.join(","));
         await call("/documents", { form }, i === files.length - 1);
         ok++;
       }
-      toast(`${ok} fil${ok === 1 ? "" : "er"} lastet opp – tekst hentes ut i bakgrunnen`, "ok");
+      toast(`${ok} fil${ok === 1 ? "" : "er"} lastet opp – AI leser ${ok === 1 ? "den" : "dem"} i bakgrunnen`, "ok");
       onClose();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Opplasting feilet", "bad");
@@ -707,6 +723,29 @@ export function UploadModal({ open, onClose, defaults }: { open: boolean; onClos
           </Select>
         </Field>
         <LocationPicker value={loc} onChange={setLoc} />
+        {canEdit && (tags.data?.length ?? 0) > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium text-ink-2">Mapper</span>
+            <div className="flex flex-wrap gap-1.5">
+              {tags.data!.map((t) => {
+                const on = tagIds.includes(t.id);
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setTagIds((cur) => (on ? cur.filter((id) => id !== t.id) : [...cur, t.id]))}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-medium transition-colors ${on ? "border-ink bg-ink text-bg" : "border-line-strong text-ink-2 hover:bg-panel-2"}`}
+                  >
+                    <span className="size-2 rounded-full" style={{ backgroundColor: TAG_COLORS[t.color as keyof typeof TAG_COLORS]?.hex ?? TAG_COLORS.stone.hex }} />
+                    {t.name}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[12.5px] text-muted">AI legger dessuten filene i mappene som passer, når den har lest dem.</span>
+          </div>
+        )}
       </div>
     </Modal>
   );

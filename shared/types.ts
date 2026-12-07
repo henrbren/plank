@@ -389,9 +389,108 @@ export interface Document {
   uploaded_by: string | null;
   created_at: number;
   updated_at: number;
+  analyzed_at?: number | null;
+  ai_queued_at?: number | null;
+  /** Mappene dokumentet ligger i */
+  tag_ids?: string[];
+  /** Hva AI har gjort med dokumentet */
+  ai?: DocumentAiState;
   // utvidet ved listing
   building_name?: string | null;
   property_name?: string | null;
+}
+
+/**
+ * Hvor langt AI har kommet med et dokument.
+ * done: lest og klassifisert · todo: kan leses, men er ikke lest · queued: står i kø · processing: leses nå
+ * error: feilet · unreadable: filtypen kan ikke leses · model: IFC-modell (vises i BIM-viseren)
+ */
+export type DocumentAiState = "done" | "todo" | "queued" | "processing" | "error" | "unreadable" | "model";
+
+/** Rad i dokumentutforskeren. Lett nok til å hente tusenvis på én gang. */
+export interface DocumentRow {
+  id: string;
+  property_id: string | null;
+  building_id: string | null;
+  floor_id: string | null;
+  room_id: string | null;
+  component_id: string | null;
+  title: string;
+  filename: string;
+  mime: string;
+  size: number;
+  kind: DocumentKind;
+  ns3451: string | null;
+  status: DocumentStatus;
+  error: string | null;
+  summary: string | null;
+  text_chars: number | null;
+  created_at: number;
+  updated_at: number;
+  analyzed_at: number | null;
+  building_name: string | null;
+  property_name: string | null;
+  uploaded_by_name: string | null;
+  ai: DocumentAiState;
+  tag_ids: string[];
+  /** Fra AI-uttrekket */
+  supplier: string | null;
+  component: string | null;
+  manufacturer: string | null;
+  warranty_until: string | null;
+  last_service_at: string | null;
+  service_interval_months: number | null;
+}
+
+export const TAG_COLORS = {
+  stone: { label: "Grå", hex: "#8a8175" },
+  red: { label: "Rød", hex: "#d1493a" },
+  orange: { label: "Oransje", hex: "#e07b2e" },
+  amber: { label: "Gul", hex: "#d4a017" },
+  green: { label: "Grønn", hex: "#3f9a5c" },
+  teal: { label: "Turkis", hex: "#2b9a96" },
+  blue: { label: "Blå", hex: "#3b7dd8" },
+  violet: { label: "Lilla", hex: "#7c5cd6" },
+  pink: { label: "Rosa", hex: "#d0569a" },
+} as const;
+export type TagColor = keyof typeof TAG_COLORS;
+
+/** Mappe (etikett) for dokumenter */
+export interface DocumentTag {
+  id: string;
+  name: string;
+  color: TagColor;
+  /** Hva som hører hjemme her. AI sorterer etter teksten. */
+  description: string | null;
+  /** AI legger nye dokumenter som passer, i mappen */
+  auto: boolean;
+  document_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+/** AI foreslår en ny mappe med dokumentene som hører hjemme der */
+export interface TagSuggestion {
+  name: string;
+  description: string;
+  color: TagColor;
+  document_ids: string[];
+}
+
+/** AI mener dokumentet hører hjemme i mappen */
+export interface TagDocumentSuggestion {
+  document_id: string;
+  reason: string | null;
+}
+
+/** AI-køen for dokumentene i organisasjonen */
+export interface DocumentAiStatus {
+  /** Claude er satt opp på serveren */
+  configured: boolean;
+  queued: number;
+  processing: number;
+  /** Melding når AI-bruken er satt på pause, ellers null */
+  paused: string | null;
 }
 
 export interface SearchHit {
@@ -475,7 +574,7 @@ export type ToolGroup =
 
 export const TOOL_GROUPS: Record<ToolGroup, { label: string; description: string; write?: boolean }> = {
   documents: { label: "Les dokumenter", description: "Søke i og lese opplastede dokumenter" },
-  documents_write: { label: "Klassifisere dokumenter", description: "Endre tittel, type, NS 3451-kode og plassering på dokumenter", write: true },
+  documents_write: { label: "Klassifisere dokumenter", description: "Endre tittel, type, NS 3451-kode og plassering på dokumenter, og sortere dem i mapper", write: true },
   portfolio: { label: "Les portefølje", description: "Se eiendommer, bygg, etasjer og rom" },
   portfolio_write: { label: "Endre portefølje", description: "Opprette og endre bygg, etasjer og rom", write: true },
   components: { label: "Les komponenter", description: "Se komponenter, serviceintervaller og tilstand" },

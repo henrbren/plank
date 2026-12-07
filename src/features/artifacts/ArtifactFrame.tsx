@@ -246,9 +246,11 @@ export function ArtifactFrame({
         case "tasks.list":
           return api(`${base}/tasks?${pick(p, ["status", "type", "building_id", "property_id", "component_id", "due_before", "q"])}`);
         case "documents.list":
-          return api(`${base}/documents?${pick(p, ["building_id", "property_id", "kind", "component_id", "q"])}`);
+          return api(`${base}/documents?${pick(p, ["building_id", "property_id", "kind", "component_id", "tag", "q"])}`);
         case "documents.search":
-          return api(`${base}/documents/search?${pick(p, ["q", "building_id"])}`);
+          return api(`${base}/documents/search?${pick(p, ["q", "building_id", "tag"])}`);
+        case "documents.tags":
+          return api(`${base}/document-tags`);
         case "documents.texts":
           return api(`${base}/documents/texts`);
         case "ifc.models":

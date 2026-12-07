@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { AppEnv } from "../env";
 import { logActivity } from "../lib/activity";
 import { first, insert } from "../lib/db";
@@ -6,7 +6,21 @@ import { guessMime, inlineMime, isIfc, processDocument } from "../lib/documents"
 import { ApiError, badRequest, body } from "../lib/http";
 import { newId, now } from "../lib/util";
 import { DOCUMENT_KINDS } from "../../shared/types";
-import { deleteDocument, documentCatalog, documentPatchSchema, getDocument, listDocumentBriefs, listDocumentTexts, listDocuments, readDocumentText, searchDocuments, updateDocument } from "../services/documents";
+import {
+  deleteDocument,
+  documentCatalog,
+  documentPatchSchema,
+  getDocument,
+  listDocumentBriefs,
+  listDocumentRows,
+  listDocumentTexts,
+  listDocuments,
+  readDocumentText,
+  searchDocuments,
+  updateDocument,
+} from "../services/documents";
+import { aiQueueSchema, cancelDocumentQueue, continueDocumentQueue, documentAiStatus, queueDocumentsForAi } from "../services/documentAi";
+import { all } from "../lib/db";
 import { resolveWritableLocation } from "../services/portfolio";
 import { assertCanEdit, scopeSql, sees } from "../lib/access";
 
@@ -26,8 +40,11 @@ documents.get("/", async (c) => {
     q: q.q,
     unplaced: q.unplaced === "1",
     includeProperty: q.include_property === "1",
+    tag_id: q.tag,
+    ai: q.ai === "todo" ? ("todo" as const) : null,
     limit: q.limit ? Number(q.limit) : undefined,
   };
+  if (q.view === "rows") return c.json(await listDocumentRows(c.env, c.get("orgId"), filter));
   if (q.brief === "1") return c.json(await listDocumentBriefs(c.env, c.get("orgId"), filter));
   return c.json(await listDocuments(c.env, c.get("orgId"), filter));
 });
@@ -38,8 +55,38 @@ documents.get("/texts", async (c) => c.json(await listDocumentTexts(c.env, c.get
 
 documents.get("/search", async (c) => {
   const q = c.req.query("q") ?? "";
-  return c.json(await searchDocuments(c.env, c.get("orgId"), q, { building_id: c.req.query("building_id"), property_id: c.req.query("property_id"), limit: 20 }));
+  const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 20) || 20, 1), 50);
+  return c.json(
+    await searchDocuments(c.env, c.get("orgId"), q, {
+      building_id: c.req.query("building_id"),
+      property_id: c.req.query("property_id"),
+      kind: c.req.query("kind"),
+      tag_id: c.req.query("tag"),
+      limit,
+    }),
+  );
 });
+
+// ─── AI-lesing ───────────────────────────────────────────────────────────────
+
+const userActor = (c: Context<AppEnv>) => {
+  const u = c.get("user");
+  return { type: "user" as const, id: u.id, name: u.name ?? u.email };
+};
+
+documents.get("/ai", async (c) => c.json(await documentAiStatus(c.env, c.get("orgId"))));
+
+/** Legger dokumenter i AI-køen. Uten document_ids: alle AI ikke har lest. */
+documents.post("/ai", async (c) => {
+  const input = await body(c, aiQueueSchema);
+  const res = await queueDocumentsForAi(c.env, c.executionCtx, c.get("orgId"), input, userActor(c));
+  return c.json({ ...res, status: await documentAiStatus(c.env, c.get("orgId")) });
+});
+
+/** Nettleseren dytter køen videre når ingen kø-binding gjør det */
+documents.post("/ai/continue", async (c) => c.json({ started: await continueDocumentQueue(c.env, c.executionCtx, c.get("orgId")) }));
+
+documents.delete("/ai", async (c) => c.json({ cancelled: await cancelDocumentQueue(c.env, c.get("orgId")) }));
 
 documents.post("/", async (c) => {
   const orgId = c.get("orgId");
@@ -97,6 +144,18 @@ documents.post("/", async (c) => {
     updated_at: t,
   }).run();
 
+  const tagIds = (str("tag_ids") ?? "").split(",").map((v) => v.trim()).filter(Boolean).slice(0, 20);
+  if (tagIds.length) {
+    const known = await all<{ id: string }>(c.env.DB, `SELECT id FROM document_tags WHERE org_id = ? AND id IN (SELECT value FROM json_each(?))`, orgId, JSON.stringify(tagIds));
+    if (known.length) {
+      await c.env.DB.batch(
+        known.map((tag) =>
+          c.env.DB.prepare(`INSERT OR IGNORE INTO document_tag_links (document_id, tag_id, org_id, source, created_at) VALUES (?, ?, ?, 'user', ?)`).bind(id, tag.id, orgId, t),
+        ),
+      );
+    }
+  }
+
   c.executionCtx.waitUntil(processDocument(c.env, id));
   await logActivity(c.env, {
     orgId,
@@ -117,7 +176,8 @@ documents.get("/:id", async (c) => {
 
 documents.get("/:id/text", async (c) => {
   const offset = Number(c.req.query("offset") ?? 0);
-  const res = await readDocumentText(c.env, c.get("orgId"), c.req.param("id"), offset, 200_000);
+  const max = Number(c.req.query("max") ?? 200_000);
+  const res = await readDocumentText(c.env, c.get("orgId"), c.req.param("id"), offset, Number.isFinite(max) ? max : 200_000);
   return c.json({ text: res.text, total_chars: res.total_chars, has_more: res.has_more });
 });
 
@@ -167,7 +227,8 @@ documents.on(["GET", "HEAD"], "/:id/file", async (c) => {
   if (!body) return new Response(null, { status: 304, headers });
 
   const span = byteSpan(obj.size, obj.range);
-  headers.set("Content-Type", shown ?? "application/octet-stream");
+  // Tekstfiler lagres og leses som UTF-8; uten tegnsett gjetter nettleseren Latin-1 og æøå blir feil
+  headers.set("Content-Type", shown === "text/plain" ? "text/plain; charset=utf-8" : (shown ?? "application/octet-stream"));
   headers.set("Content-Length", String(span.length));
   headers.set("Content-Disposition", `${shown ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(d.filename)}`);
   if (span.contentRange) headers.set("Content-Range", span.contentRange);
@@ -182,7 +243,7 @@ documents.patch("/:id", async (c) => c.json(await updateDocument(c.env, c.get("o
 documents.post("/:id/reprocess", async (c) => {
   const d = await getDocument(c.env, c.get("orgId"), c.req.param("id"));
   assertCanEdit(d);
-  await c.env.DB.prepare(`UPDATE documents SET status = 'processing', error = NULL, updated_at = ? WHERE id = ?`).bind(now(), d.id).run();
+  await c.env.DB.prepare(`UPDATE documents SET status = 'processing', error = NULL, ai_queued_at = NULL, updated_at = ? WHERE id = ?`).bind(now(), d.id).run();
   c.executionCtx.waitUntil(processDocument(c.env, d.id));
   return c.json({ ok: true });
 });
