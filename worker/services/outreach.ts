@@ -30,10 +30,10 @@ const DAY = 24 * HOUR;
 const COOLDOWN_DAYS = 30;
 /** Én batch hos Resend */
 const PER_TICK = 100;
-/** Tak for alle kampanjer samlet per døgn. De første dagene trappes det opp fra 50, så domenet bygger tillit. */
+/** Tak for alle kampanjer samlet per døgn. De første dagene trappes det opp fra 100, så domenet bygger tillit. */
 const GLOBAL_MAX = 500;
-const RAMP_START = 50;
-const RAMP_STEP = 50;
+const RAMP_START = 100;
+const RAMP_STEP = 100;
 const MAX_ATTEMPTS = 3;
 /** Organisasjonsformer som aldri får e-post: personer, og enheter som er borte eller avvikles */
 const SKIP_FORMS = ["ENK", "SLETTET", "AVVIKLES", "UKJENT"];
