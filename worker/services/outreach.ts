@@ -658,7 +658,7 @@ async function sendDue(env: Env, c: CampaignRow, allowance: number, t: number): 
 
   const ids = JSON.stringify(due.map((d) => d.id));
   const orgs = JSON.stringify(due.map((d) => d.org_nr));
-  const [variants, leads, suppressed, customers, engaged, recent] = await Promise.all([
+  const [variants, leads, suppressed, customers, requests, engaged, recent] = await Promise.all([
     variantsOf(env, c.id),
     all<{ org_nr: string; name: string | null; documents: number; buildings: number; suppliers: string | null }>(
       env.DB,
@@ -672,6 +672,7 @@ async function sendDue(env: Env, c: CampaignRow, allowance: number, t: number): 
       ids,
     ),
     all<{ org_nr: string }>(env.DB, `SELECT DISTINCT org_nr FROM orgs WHERE org_nr IN (SELECT value FROM json_each(?))`, orgs),
+    all<{ org_nr: string }>(env.DB, `SELECT DISTINCT org_nr FROM access_requests WHERE org_nr IN (SELECT value FROM json_each(?)) AND status != 'rejected'`, orgs),
     all<{ recipient_id: string }>(
       env.DB,
       `SELECT DISTINCT recipient_id FROM outreach_messages WHERE recipient_id IN (SELECT value FROM json_each(?))
@@ -693,6 +694,7 @@ async function sendDue(env: Env, c: CampaignRow, allowance: number, t: number): 
   const leadBy = new Map(leads.map((l) => [l.org_nr, l]));
   const blocked = new Set(suppressed.map((s) => s.email));
   const customer = new Set(customers.map((o) => o.org_nr));
+  const asked = new Set(requests.map((o) => o.org_nr));
   const done = new Set(engaged.map((e) => e.recipient_id));
   const cooling = new Map(recent.map((r) => [r.org_nr, r.t]));
   const lastStep = Math.max(...variants.map((v) => v.step));
@@ -707,6 +709,7 @@ async function sendDue(env: Env, c: CampaignRow, allowance: number, t: number): 
   for (const row of due) {
     if (blocked.has(row.email)) stop(row.id, "Adressen er sperret");
     else if (customer.has(row.org_nr)) stop(row.id, "Er blitt kunde");
+    else if (asked.has(row.org_nr)) stop(row.id, "Har bedt om tilgang");
     else if (row.step > 0 && done.has(row.id)) stop(row.id, "Har svart på e-posten");
     else if (row.step === 0 && cooling.has(row.org_nr)) {
       const until = cooling.get(row.org_nr)! + COOLDOWN_DAYS * DAY;
@@ -995,6 +998,8 @@ type RecipientRow = {
   unsubscribed_at: number | null;
   bounced_at: number | null;
   user_created_at: number | null;
+  requested_at: number | null;
+  approved_at: number | null;
   org_id: string | null;
   org_created_at: number | null;
   org_documents: number;
@@ -1006,7 +1011,11 @@ const RECIPIENTS_SQL = `
          COUNT(m.id) AS messages, MIN(m.sent_at) AS first_sent_at, MAX(m.sent_at) AS last_sent_at,
          MIN(m.delivered_at) AS delivered_at, MIN(m.opened_at) AS opened_at, MIN(m.clicked_at) AS clicked_at, MIN(m.landed_at) AS landed_at,
          MIN(m.unsubscribed_at) AS unsubscribed_at, MIN(COALESCE(m.bounced_at, m.complained_at)) AS bounced_at,
-         (SELECT u.created_at FROM users u WHERE u.email = r.email) AS user_created_at,
+         (SELECT MAX(u.created_at) FROM users u
+           WHERE u.email = r.email OR u.email IN (SELECT a.email FROM access_requests a WHERE a.org_nr = r.org_nr)
+              OR u.id IN (SELECT a.user_id FROM access_requests a WHERE a.org_nr = r.org_nr)) AS user_created_at,
+         (SELECT MAX(a.created_at) FROM access_requests a WHERE a.org_nr = r.org_nr) AS requested_at,
+         (SELECT MAX(a.decided_at) FROM access_requests a WHERE a.org_nr = r.org_nr AND a.status = 'approved') AS approved_at,
          o.id AS org_id, o.created_at AS org_created_at,
          EXISTS (SELECT 1 FROM documents d WHERE d.org_id = o.id) AS org_documents,
          (o.billing_status = 'active' OR o.invoiced = 1) AS paid
@@ -1021,12 +1030,15 @@ function stageOf(r: RecipientRow): OutreachStage {
   if (r.bounced_at) return "bounced";
   if (r.unsubscribed_at) return "unsubscribed";
   const contacted = r.first_sent_at;
-  if (contacted && r.org_id && r.org_created_at && r.org_created_at >= contacted) {
+  const after = (at: number | null) => Boolean(contacted && at && at >= contacted);
+  // En godkjent forespørsel kan gi plass i en organisasjon som fantes fra før
+  if (r.org_id && (after(r.org_created_at) || after(r.approved_at))) {
     if (r.paid) return "paid";
     if (r.org_documents) return "documents";
     return "org";
   }
-  if (contacted && r.user_created_at && r.user_created_at >= contacted) return "signed_up";
+  if (after(r.requested_at)) return "requested";
+  if (after(r.user_created_at)) return "signed_up";
   if (r.landed_at) return "landed";
   if (r.clicked_at) return "clicked";
   if (r.opened_at) return "opened";
@@ -1036,10 +1048,10 @@ function stageOf(r: RecipientRow): OutreachStage {
   return r.status === "waiting" ? "waiting" : "queued";
 }
 
-const ORDER: OutreachStage[] = ["sent", "delivered", "opened", "clicked", "landed", "signed_up", "org", "documents", "paid"];
+const ORDER: OutreachStage[] = ["sent", "delivered", "opened", "clicked", "landed", "signed_up", "requested", "org", "documents", "paid"];
 
 function funnelOf(rows: RecipientRow[]): OutreachFunnel {
-  const f: OutreachFunnel = { recipients: rows.length, sent: 0, delivered: 0, opened: 0, clicked: 0, landed: 0, signed_up: 0, org: 0, documents: 0, paid: 0, unsubscribed: 0, bounced: 0 };
+  const f: OutreachFunnel = { recipients: rows.length, sent: 0, delivered: 0, opened: 0, clicked: 0, landed: 0, signed_up: 0, requested: 0, org: 0, documents: 0, paid: 0, unsubscribed: 0, bounced: 0 };
   for (const r of rows) {
     if (!r.first_sent_at) continue;
     const stage = stageOf(r);
@@ -1053,6 +1065,7 @@ function funnelOf(rows: RecipientRow[]): OutreachFunnel {
     if (r.clicked_at || reached >= ORDER.indexOf("clicked")) f.clicked++;
     if (r.landed_at || reached >= ORDER.indexOf("landed")) f.landed++;
     if (reached >= ORDER.indexOf("signed_up")) f.signed_up++;
+    if (reached >= ORDER.indexOf("requested")) f.requested++;
     if (reached >= ORDER.indexOf("org")) f.org++;
     if (reached >= ORDER.indexOf("documents")) f.documents++;
     if (reached >= ORDER.indexOf("paid")) f.paid++;
@@ -1065,6 +1078,7 @@ async function variantStats(env: Env, id: string): Promise<OutreachVariantStats[
   return all<OutreachVariantStats>(
     env.DB,
     `SELECT m.variant AS label, COUNT(*) AS sent, COUNT(COALESCE(m.opened_at, m.clicked_at)) AS opened, COUNT(m.clicked_at) AS clicked, COUNT(m.landed_at) AS landed,
+            SUM(EXISTS (SELECT 1 FROM access_requests a WHERE a.org_nr = m.org_nr AND a.created_at >= m.sent_at)) AS requested,
             SUM(EXISTS (SELECT 1 FROM orgs o WHERE o.org_nr = m.org_nr AND o.created_at >= m.sent_at)) AS org
      FROM outreach_messages m JOIN outreach_recipients r ON r.id = m.recipient_id
      WHERE m.campaign_id = ? AND m.step = 0 AND m.status = 'sent' AND r.test = 1 GROUP BY m.variant ORDER BY m.variant`,

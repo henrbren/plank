@@ -262,6 +262,10 @@ export interface AdminAccessRequest {
   decided_at: number | null;
   org_id: string | null;
   created_at: number;
+  /** Siste kampanje virksomheten fikk e-post fra før forespørselen */
+  campaign_id: string | null;
+  campaign_name: string | null;
+  campaign_clicked: number | null;
 }
 
 export interface AdminOps {
@@ -2148,6 +2152,8 @@ export interface OutreachFunnel {
   clicked: number;
   landed: number;
   signed_up: number;
+  /** Ba om tilgang (kommuner og virksomheter uten Vipps). Den som fikk konto direkte, telles også her. */
+  requested: number;
   org: number;
   documents: number;
   paid: number;
@@ -2176,6 +2182,7 @@ export interface OutreachVariantStats {
   opened: number;
   clicked: number;
   landed: number;
+  requested: number;
   org: number;
 }
 
@@ -2189,6 +2196,7 @@ export type OutreachStage =
   | "clicked"
   | "landed"
   | "signed_up"
+  | "requested"
   | "org"
   | "documents"
   | "paid"

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Inbox } from "lucide-react";
+import { Inbox, Megaphone } from "lucide-react";
 import type { AdminAccessRequest } from "@shared/types";
 import { BRANDS, type BrandId } from "@shared/brand";
 import { Badge, EmptyState, ErrorState, Input, Loading, PageHeader, Select, type Tone } from "@/components/ui";
@@ -80,6 +80,14 @@ export function AdminAccessRequests() {
                       {formatOrgNr(r.org_nr)}
                       {r.kind === "kommune" ? " · kommune" : ""} · {BRANDS[r.brand as BrandId]?.name ?? r.brand}
                     </div>
+                    {r.campaign_id && (
+                      <Link to={`/admin/utsendelser/${r.campaign_id}`} className="mt-1 inline-flex hover:opacity-80" title={r.campaign_clicked ? "Klikket på lenken i e-posten" : "Fikk e-post før forespørselen"}>
+                        <Badge tone={r.campaign_clicked ? "accent" : "neutral"}>
+                          <Megaphone className="size-3" />
+                          {r.campaign_name || "Utsendelse"}
+                        </Badge>
+                      </Link>
+                    )}
                   </Td>
                   <Td>
                     {r.user_id ? (

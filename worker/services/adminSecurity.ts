@@ -176,7 +176,13 @@ export async function stopShare(env: Env, admin: SessionUser, kind: AdminShareKi
 export async function listAccessRequests(env: Env): Promise<AdminAccessRequest[]> {
   return all<AdminAccessRequest>(
     env.DB,
-    `SELECT id, kind, org_nr, org_name, brand, email, name, user_id, ip, status, ms_error, decision_note, decided_by, decided_at, org_id, created_at
-     FROM access_requests ORDER BY created_at DESC LIMIT 300`,
+    `SELECT a.id, a.kind, a.org_nr, a.org_name, a.brand, a.email, a.name, a.user_id, a.ip, a.status, a.ms_error, a.decision_note, a.decided_by, a.decided_at, a.org_id, a.created_at,
+            m.campaign_id, c.name AS campaign_name, m.clicked_at IS NOT NULL AS campaign_clicked
+     FROM access_requests a
+     LEFT JOIN outreach_messages m ON m.id = (
+       SELECT m2.id FROM outreach_messages m2 WHERE m2.org_nr = a.org_nr AND m2.status = 'sent' AND m2.sent_at <= a.created_at ORDER BY m2.sent_at DESC LIMIT 1
+     )
+     LEFT JOIN outreach_campaigns c ON c.id = m.campaign_id
+     ORDER BY a.created_at DESC LIMIT 300`,
   );
 }

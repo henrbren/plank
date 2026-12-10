@@ -517,6 +517,7 @@ const STAGE: Record<OutreachStage, { label: string; tone: Tone }> = {
   clicked: { label: "Klikket", tone: "accent" },
   landed: { label: "Kom til siden", tone: "accent" },
   signed_up: { label: "Registrerte seg", tone: "ok" },
+  requested: { label: "Ba om tilgang", tone: "ok" },
   org: { label: "Opprettet konto", tone: "ok" },
   documents: { label: "Hentet dokumenter", tone: "ok" },
   paid: { label: "Betaler", tone: "ok" },
@@ -593,7 +594,7 @@ function Results({ d }: { d: OutreachCampaignDetail }) {
         <Stat label="Mottakere" value={formatNumber(f.recipients)} hint={`${formatNumber(f.sent)} har fått e-post`} />
         <Stat label="Åpnet" value={pct(f.opened, f.sent)} hint={`${formatNumber(f.opened)} virksomheter`} />
         <Stat label="Klikket" value={pct(f.clicked, f.sent)} hint={`${formatNumber(f.clicked)} virksomheter`} />
-        <Stat label="Opprettet konto" value={formatNumber(f.org)} hint={`${formatNumber(f.documents)} har hentet dokumenter`} />
+        <Stat label="Ba om tilgang" value={formatNumber(f.requested)} hint={`${formatNumber(f.org)} har fått konto · ${formatNumber(f.documents)} har hentet dokumenter`} />
         <Stat label="Meldt av / feilet" value={`${formatNumber(f.unsubscribed)} / ${formatNumber(f.bounced)}`} tone={f.sent && (f.unsubscribed + f.bounced) / f.sent > 0.05 ? "warn" : undefined} hint={pct(f.unsubscribed + f.bounced, f.sent)} />
       </div>
 
@@ -613,6 +614,7 @@ function Results({ d }: { d: OutreachCampaignDetail }) {
                     <Th className="text-right">Sendt</Th>
                     <Th className="text-right">Åpnet</Th>
                     <Th className="text-right">Klikket</Th>
+                    <Th className="text-right">Ba om tilgang</Th>
                     <Th className="text-right">Konto</Th>
                     <Th />
                   </tr>
@@ -630,6 +632,7 @@ function Results({ d }: { d: OutreachCampaignDetail }) {
                       <Td className="text-right tabular-nums">{formatNumber(v.sent)}</Td>
                       <Td className="text-right tabular-nums">{pct(v.opened, v.sent)}</Td>
                       <Td className="text-right tabular-nums">{pct(v.clicked, v.sent)}</Td>
+                      <Td className="text-right tabular-nums">{formatNumber(v.requested)}</Td>
                       <Td className="text-right tabular-nums">{formatNumber(v.org)}</Td>
                       <Td className="text-right">
                         {!d.winner && d.waiting > 0 && d.status !== "done" && (
@@ -755,6 +758,7 @@ function Funnel({ d }: { d: OutreachCampaignDetail }) {
     ["Klikket", f.clicked],
     ["Kom til siden", f.landed],
     ["Registrerte seg", f.signed_up],
+    ["Ba om tilgang", f.requested],
     ["Opprettet konto", f.org],
     ["Hentet dokumenter", f.documents],
     ["Betaler", f.paid],
@@ -779,7 +783,7 @@ function Funnel({ d }: { d: OutreachCampaignDetail }) {
           </div>
         );
       })}
-      <p className="pt-1 text-[12px] text-muted">Åpninger er usikre: mange e-postprogrammer blokkerer bilder, og noen åpner alt automatisk. Klikk og kontoer er sikrere tall.</p>
+      <p className="pt-1 text-[12px] text-muted">Åpninger er usikre: mange e-postprogrammer blokkerer bilder, og noen åpner alt automatisk. Klikk og kontoer er sikrere tall. Kommuner og virksomheter uten Vipps ber om tilgang og venter på LAFT. Den som får konto direkte med Vipps, telles også som «Ba om tilgang». Registreringer telles på org.nr, også når personen bruker en annen e-postadresse enn den vi sendte til.</p>
     </div>
   );
 }

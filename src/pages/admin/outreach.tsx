@@ -130,7 +130,7 @@ function Campaigns({ campaigns, onCreate, creating, hasLeads }: { campaigns: Out
       />
     );
   return (
-    <Table minWidth={820}>
+    <Table minWidth={900}>
       <thead className="border-b border-line">
         <tr>
           <Th>Kampanje</Th>
@@ -138,6 +138,7 @@ function Campaigns({ campaigns, onCreate, creating, hasLeads }: { campaigns: Out
           <Th className="text-right">Sendt</Th>
           <Th className="text-right">Åpnet</Th>
           <Th className="text-right">Klikket</Th>
+          <Th className="text-right">Ba om tilgang</Th>
           <Th className="text-right">Kontoer</Th>
           <Th className="text-right">Avmeldt</Th>
           <Th>Startet</Th>
@@ -165,6 +166,7 @@ function Campaigns({ campaigns, onCreate, creating, hasLeads }: { campaigns: Out
               <Td className="text-right tabular-nums">{formatNumber(f.sent)}</Td>
               <Td className="text-right tabular-nums">{pct(f.opened, f.sent)}</Td>
               <Td className="text-right tabular-nums">{pct(f.clicked, f.sent)}</Td>
+              <Td className="text-right tabular-nums">{formatNumber(f.requested)}</Td>
               <Td className="text-right tabular-nums">{formatNumber(f.org)}</Td>
               <Td className="text-right tabular-nums">{formatNumber(f.unsubscribed)}</Td>
               <Td>
