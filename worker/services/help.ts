@@ -695,7 +695,7 @@ async function withBrowser<T>(env: Env, orgId: string, preferUserId: string | nu
   let token: string | undefined;
   let browser: Browser | undefined;
   try {
-    token = await createSession(env, userId, "Plank hjelp");
+    token = await createSession(env, userId, "Plank hjelp", { method: "hjelp" });
     const guard = isLocalHost(origin.hostname) ? undefined : { guardrails: { allowedDomains: [origin.hostname] } };
     browser = await puppeteer.launch(browserBinding, guard);
     const page = await browser.newPage();

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { ArrowRight } from "lucide-react";
-import { PLANS, type Activation } from "@shared/types";
+import { PLANS, YEAR_SAVING_PCT, type Activation } from "@shared/types";
 import { formatOre } from "@/lib/format";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery } from "@/lib/app";
 import { useLeaseModules } from "@/lib/modules";
@@ -24,7 +24,7 @@ export interface NextAction {
 const ASK = "Hva bør jeg prioritere i porteføljen denne uken? Se på byggene, dokumentene og service som forfaller.";
 
 const nok = (n: number) => `${n.toLocaleString("nb-NO")} kr`;
-const PLAN_SUMMARY = `Basis ${nok(PLANS.basis.priceNok)}/mnd med ${nok(PLANS.basis.includedAiNok)} AI-bruk, Standard ${nok(PLANS.standard.priceNok)}/mnd med ${nok(PLANS.standard.includedAiNok)}, eller Pro ${nok(PLANS.pro.priceNok)}/mnd med ${nok(PLANS.pro.includedAiNok)}. Inkl. mva.`;
+const PLAN_SUMMARY = `Basis ${nok(PLANS.basis.priceNok)}/mnd med ${nok(PLANS.basis.includedAiNok)} AI-bruk, Standard ${nok(PLANS.standard.priceNok)}/mnd med ${nok(PLANS.standard.includedAiNok)}, eller Pro ${nok(PLANS.pro.priceNok)}/mnd med ${nok(PLANS.pro.includedAiNok)}. Inkl. mva. Spar ${YEAR_SAVING_PCT} % med årlig betaling.`;
 
 export function nextAction(a: Activation, isAdmin: boolean): NextAction | null {
   if (a.buildings === 0) {
@@ -127,7 +127,7 @@ export function useNextAction() {
   else if (mods.lease && step?.kind === "ask") {
     step = {
       ...step,
-      title: "Spør om pulten",
+      title: "Spør om utleie",
       detail: "Ett spørsmål er nok. Da ser du hva agenten finner i køen.",
       prompt: "Hva tar jeg først i dag?",
     };

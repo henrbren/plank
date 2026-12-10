@@ -106,7 +106,7 @@ export default function MapPage() {
       if (!fitted.current && pins.length > 0) {
         if (pins.length === 1) ctx.map.setView([pins[0]!.lat!, pins[0]!.lon!], 14);
         else ctx.map.fitBounds(L.latLngBounds(pins.map((p) => [p.lat!, p.lon!] as [number, number])), { padding: [36, 36], maxZoom: 14 });
-        fitted.current = true;
+        fitted.current = !query.data?.pending;
       }
     });
     // select er stabil nok: den leser refs. selected og points styrer tegningen.

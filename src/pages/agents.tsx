@@ -12,8 +12,8 @@ import { PlanLink, TrialNote } from "@/features/billing/TrialNote";
 type AgentWithLabel = Agent & { schedule_label: string };
 
 export function AgentsPage() {
-  const { orgId, canEdit, limited } = useOrg();
-  const manage = canEdit && !limited;
+  const { orgId, isAdmin } = useOrg();
+  const manage = isAdmin;
   useSetFocus("org");
   const agents = useOrgQuery<AgentWithLabel[]>("/agents");
   const panel = useAgentPanel();
@@ -160,7 +160,7 @@ export function AgentEditPage() {
   const { id } = useParams();
   const isNew = !id;
   const [params] = useSearchParams();
-  const { orgId } = useOrg();
+  const { orgId, isAdmin } = useOrg();
   const brand = useBrand();
   const navigate = useNavigate();
   const call = useOrgApi();
@@ -292,12 +292,15 @@ export function AgentEditPage() {
                 Test oppdrag
               </Button>
             )}
-            <Button variant="primary" loading={busy} onClick={save}>
-              {isNew ? "Opprett agent" : "Lagre"}
-            </Button>
+            {isAdmin && (
+              <Button variant="primary" loading={busy} onClick={save}>
+                {isNew ? "Opprett agent" : "Lagre"}
+              </Button>
+            )}
           </>
         }
       />
+      {!isAdmin && <div className="mb-4 rounded-lg bg-info-soft px-3 py-2 text-[13px] text-info">Bare administratorer kan endre agenter. Du kan bruke agenten i chatten.</div>}
       {error && <div className="mb-4 rounded-lg bg-bad-soft px-3 py-2 text-[13px] text-bad">{error}</div>}
       <div className="flex flex-col gap-5">
         <section className={section}>
@@ -487,7 +490,7 @@ export function AgentEditPage() {
           </section>
         )}
 
-        {!isNew && (
+        {!isNew && isAdmin && (
           <div className="flex justify-between">
             <Button variant="ghost" className="text-bad" icon={<Trash2 className="size-4" />} onClick={remove}>
               Slett agent

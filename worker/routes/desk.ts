@@ -1,7 +1,9 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { requireAdmin } from "../lib/auth";
 import { all } from "../lib/db";
+import { clearDeskSample } from "../lib/deskSample";
 import { seedDesk } from "../lib/deskSeed";
 import { body } from "../lib/http";
 import { logActivity } from "../lib/activity";
@@ -11,7 +13,24 @@ export const desk = new Hono<AppEnv>();
 
 desk.get("/", async (c) => c.json(await deskHome(c.env, c.get("orgId"))));
 
+desk.delete("/sample", async (c) => {
+  requireAdmin(c);
+  const orgId = c.get("orgId");
+  const result = await clearDeskSample(c.env, orgId);
+  if (result.removed) {
+    const u = c.get("user");
+    await logActivity(c.env, {
+      orgId,
+      actor: { type: "user", id: u.id, name: u.name ?? u.email },
+      action: "desk.sample_cleared",
+      summary: "Fjernet demodata",
+    });
+  }
+  return c.json(result);
+});
+
 desk.post("/seed", async (c) => {
+  requireAdmin(c);
   const orgId = c.get("orgId");
   const buildings = await all<{ id: string; name: string; building_type: string | null }>(
     c.env.DB,

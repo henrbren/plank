@@ -1,14 +1,15 @@
 import type { Env } from "../env";
 import { scopeSql, runWithAccess, type Access } from "../lib/access";
 import { boligmappaTree, listBmDocuments } from "../lib/boligmappa";
-import { all } from "../lib/db";
+import { all, first } from "../lib/db";
 import { ApiError, badRequest, notFound } from "../lib/http";
 import { parseJson } from "../lib/util";
 import { queryIfcElements } from "../routes/ifc";
 import { listComponents } from "./components";
 import { listDocumentTexts, listDocuments, searchDocuments } from "./documents";
+import { listTags } from "./documentTags";
 import { getBuildingStructure, laftStatus, listBuildings, listDocuments as listLaftDocuments, listWorkOrders, resolveLaftBuildingId, searchLaft, workOrderDashboard } from "./laft";
-import { getBuilding, getTree, listProperties } from "./portfolio";
+import { getBuilding, getPart, getTree, listProperties } from "./portfolio";
 import { listTasks } from "./tasks";
 
 /** Lesing av det siden kan hente. Ingen redigering, og ikke resten av API-et. */
@@ -42,9 +43,36 @@ async function listIfcModels(env: Env, orgId: string, buildingId?: string) {
   return rows.map((row) => ({ ...row, stats: parseJson(row.stats, null) }));
 }
 
+/**
+ * En delt side ser bare stedet den ligger på. Ligger den på et bygg, er det bygget; på en eiendom, byggene der.
+ * Sider for hele porteføljen ser porteføljen, som delingsdialogen sier.
+ */
+async function shareAccess(env: Env, orgId: string, place: { buildingId: string | null; propertyId: string | null }): Promise<Access> {
+  if (place.buildingId) {
+    const b = await first<{ property_id: string }>(env.DB, `SELECT property_id FROM buildings WHERE id = ? AND org_id = ?`, place.buildingId, orgId);
+    return { ...SHARE_READ, scope: { properties: [], buildings: [place.buildingId], visibleProperties: b ? [b.property_id] : [] } };
+  }
+  if (place.propertyId) {
+    const rows = await all<{ id: string }>(env.DB, `SELECT id FROM buildings WHERE property_id = ? AND org_id = ?`, place.propertyId, orgId);
+    return { ...SHARE_READ, scope: { properties: [place.propertyId], buildings: rows.map((r) => r.id), visibleProperties: [place.propertyId] } };
+  }
+  return SHARE_READ;
+}
+
 /** Samme lesekall som window.plank i appen. Handlinger finnes ikke her. */
-export function runShareQuery(env: Env, orgId: string, name: string, params: Record<string, unknown>): Promise<unknown> {
-  return runWithAccess(SHARE_READ, () => readShare(env, orgId, name, params));
+export async function runShareQuery(
+  env: Env,
+  orgId: string,
+  place: { buildingId: string | null; propertyId: string | null },
+  name: string,
+  params: Record<string, unknown>,
+): Promise<unknown> {
+  // Fulltekst fra alle dokumentene er for mye å legge ut bak en lenke
+  if (name === "documents.texts") throw new ApiError(403, "Dokumenttekster følger ikke med når siden deles");
+  const access = await shareAccess(env, orgId, place);
+  // Integrasjonene viser hele porteføljen og filtrerer ikke på sted
+  if (access.scope && /^(laft|boligmappa)\./.test(name)) throw new ApiError(403, "Denne siden deler bare data om stedet den ligger på");
+  return runWithAccess(access, () => readShare(env, orgId, name, params));
 }
 
 async function readShare(env: Env, orgId: string, name: string, params: Record<string, unknown>): Promise<unknown> {
@@ -58,9 +86,15 @@ async function readShare(env: Env, orgId: string, name: string, params: Record<s
       if (!id) throw badRequest("Mangler bygg");
       return getBuilding(env, orgId, id);
     }
+    case "parts.get": {
+      const id = str(params, "id");
+      if (!id) throw badRequest("Mangler seksjon");
+      return getPart(env, orgId, id);
+    }
     case "components.list":
       return listComponents(env, orgId, {
         building_id: str(params, "building_id"),
+        part_id: str(params, "part_id"),
         floor_id: str(params, "floor_id"),
         room_id: str(params, "room_id"),
         ns3451: str(params, "ns3451", 20),
@@ -74,6 +108,8 @@ async function readShare(env: Env, orgId: string, name: string, params: Record<s
         type: str(params, "type", 40),
         building_id: str(params, "building_id"),
         property_id: str(params, "property_id"),
+        part_id: str(params, "part_id"),
+        room_id: str(params, "room_id"),
         component_id: str(params, "component_id"),
         due_before: str(params, "due_before", 40),
         q: str(params, "q", 200),
@@ -82,12 +118,16 @@ async function readShare(env: Env, orgId: string, name: string, params: Record<s
       return listDocuments(env, orgId, {
         building_id: str(params, "building_id"),
         property_id: str(params, "property_id"),
+        part_id: str(params, "part_id"),
         kind: str(params, "kind", 40),
         component_id: str(params, "component_id"),
+        tag_id: str(params, "tag"),
         q: str(params, "q", 200),
       });
     case "documents.search":
-      return searchDocuments(env, orgId, str(params, "q", 200) ?? "", { building_id: str(params, "building_id"), limit: 20 });
+      return searchDocuments(env, orgId, str(params, "q", 200) ?? "", { building_id: str(params, "building_id"), tag_id: str(params, "tag"), limit: 20 });
+    case "documents.tags":
+      return listTags(env, orgId);
     case "documents.texts":
       return listDocumentTexts(env, orgId);
     case "ifc.models":

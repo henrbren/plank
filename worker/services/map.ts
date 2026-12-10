@@ -2,13 +2,19 @@ import type { PropertyMap, PropertyMapPoint } from "../../shared/types";
 import type { Env } from "../env";
 import { scopeSql } from "../lib/access";
 import { all } from "../lib/db";
+import { fillPropertyAddresses, locateBuildings, type LocateResult } from "../lib/resolvar";
 import { now } from "../lib/util";
 
 const GEO_URL = "https://ws.geonorge.no/adresser/v1/sok";
+const PARCEL_URL = "https://ws.geonorge.no/eiendom/v1/geokoding";
 /** Nye oppslag per forespørsel, så kartet svarer selv om porteføljen er stor. */
-const LOOKUP_LIMIT = 6;
-const WALL_MS = 12_000;
+const LOOKUP_LIMIT = 16;
+const PARALLEL = 4;
+const WALL_MS = 10_000;
 const CALL_MS = 6_000;
+/** Bygningsnumre som slås opp hos resolvar per forespørsel. Resten tas av cron eller neste henting. */
+const LOCATE_LIMIT = 24;
+const LOCATE_WALL_MS = 5_000;
 
 interface MapRow {
   id: string;
@@ -29,9 +35,22 @@ interface BuildingAddress {
   city: string | null;
 }
 
+interface BuildingPoint {
+  property_id: string;
+  lat: number;
+  lon: number;
+  street: string | null;
+  house_number: string | null;
+  house_letter: string | null;
+  postal_code: string | null;
+  city: string | null;
+}
+
 interface GeoHit {
   adressetekst?: string;
   postnummer?: string;
+  poststed?: string;
+  kommunenavn?: string;
   nummer?: number | string | null;
   bokstav?: string | null;
   representasjonspunkt?: { lat?: number; lon?: number };
@@ -48,8 +67,17 @@ function norm(value: string | null | undefined): string {
   return (value ?? "").trim().replace(/\s+/g, " ");
 }
 
+/** «Døvikveien 28 / Døvikveien 22» slås opp som den første adressen. */
 function addressQuery(street: string, postal: string, city: string): AddressQuery {
-  return { street, postal, city, key: `${street.toLowerCase()}|${postal}|${city.toLowerCase()}` };
+  const first = street.split(" / ")[0]!.trim();
+  return { street: first, postal, city, key: `${first.toLowerCase()}|${postal}|${city.toLowerCase()}` };
+}
+
+/** Adresser fra Næringsmappa er noen ganger bare matrikkelen: «1508/200/7/0/0 0». */
+function parcelOf(street: string): { kommune: string; gnr: string; bnr: string; fnr: string } | null {
+  const match = street.match(/^(\d{4})\/(\d+)\/(\d+)(?:\/(\d+))?/);
+  if (!match) return null;
+  return { kommune: match[1]!, gnr: match[2]!, bnr: match[3]!, fnr: match[4] ?? "0" };
 }
 
 /** Husnummer på slutten av adresselinjen, f.eks. «Karl Johans gate 1B». */
@@ -63,14 +91,17 @@ function inNorway(lat: number, lon: number): boolean {
   return lat >= 57 && lat <= 82 && lon >= -10 && lon <= 35;
 }
 
-function pickHit(query: AddressQuery, hits: GeoHit[]): { lat: number; lon: number } | null {
-  const wantedPostal = query.postal.replace(/\s/g, "");
+/** byPlace: postnummeret stemte ikke. Da må poststedet eller kommunen være lik stedet på eiendommen. */
+function pickHit(query: AddressQuery, hits: GeoHit[], byPlace = false): { lat: number; lon: number } | null {
+  const wantedPostal = byPlace ? "" : query.postal.replace(/\s/g, "");
+  const place = query.city.toLowerCase();
   const number = houseNumber(query.street);
   const matches = hits.filter((hit) => {
     const lat = hit.representasjonspunkt?.lat;
     const lon = hit.representasjonspunkt?.lon;
     if (typeof lat !== "number" || typeof lon !== "number" || !inNorway(lat, lon)) return false;
     if (wantedPostal && hit.postnummer && hit.postnummer.replace(/\s/g, "") !== wantedPostal) return false;
+    if (byPlace && hit.poststed?.toLowerCase() !== place && hit.kommunenavn?.toLowerCase() !== place) return false;
     if (number) {
       if (hit.nummer == null || String(hit.nummer) !== number.number) return false;
       const letter = (hit.bokstav ?? "").trim().toUpperCase();
@@ -79,17 +110,46 @@ function pickHit(query: AddressQuery, hits: GeoHit[]): { lat: number; lon: numbe
     return true;
   });
   // Uten postnummer og husnummer er «Storgata 1» tvetydig. Da krever vi ett treff.
-  if (!wantedPostal && !number && matches.length !== 1) return null;
+  if (!wantedPostal && !byPlace && !number && matches.length !== 1) return null;
   const hit = matches[0];
   if (!hit?.representasjonspunkt) return null;
   return { lat: hit.representasjonspunkt.lat!, lon: hit.representasjonspunkt.lon! };
 }
 
+async function lookupParcel(parcel: NonNullable<ReturnType<typeof parcelOf>>): Promise<{ lat: number; lon: number } | null> {
+  const url = new URL(PARCEL_URL);
+  url.searchParams.set("kommunenummer", parcel.kommune);
+  url.searchParams.set("gardsnummer", parcel.gnr);
+  url.searchParams.set("bruksnummer", parcel.bnr);
+  url.searchParams.set("festenummer", parcel.fnr);
+  url.searchParams.set("omrade", "false");
+  const res = await fetch(url, {
+    headers: { Accept: "application/json", "User-Agent": "Plank (plank.vixon.no)" },
+    signal: AbortSignal.timeout(CALL_MS),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Geonorge eiendom ${res.status}`);
+  const body = (await res.json()) as { features?: { geometry?: { coordinates?: number[] }; properties?: { "hovedområde"?: boolean } }[] };
+  const features = body.features ?? [];
+  const feature = features.find((f) => f.properties?.["hovedområde"]) ?? features[0];
+  const [lon, lat] = feature?.geometry?.coordinates ?? [];
+  return typeof lat === "number" && typeof lon === "number" && inNorway(lat, lon) ? { lat, lon } : null;
+}
+
 async function lookup(query: AddressQuery): Promise<{ lat: number; lon: number } | null> {
+  const parcel = parcelOf(query.street);
+  if (parcel) return lookupParcel(parcel);
+  const hit = await search(query, true);
+  if (hit || !query.postal || !query.city) return hit;
+  // Postnummeret kan være gammelt eller en postboks («1400 SKI» for «1424 SKI»).
+  return search(query, false);
+}
+
+async function search(query: AddressQuery, withPostal: boolean): Promise<{ lat: number; lon: number } | null> {
   const url = new URL(GEO_URL);
   url.searchParams.set("adressetekst", query.street);
-  if (query.postal) url.searchParams.set("postnummer", query.postal);
-  url.searchParams.set("treffPerSide", "5");
+  if (withPostal && query.postal) url.searchParams.set("postnummer", query.postal);
+  url.searchParams.set("treffPerSide", withPostal ? "5" : "20");
   url.searchParams.set("fuzzy", "false");
   const res = await fetch(url, {
     headers: { Accept: "application/json", "User-Agent": "Plank (plank.vixon.no)" },
@@ -98,7 +158,7 @@ async function lookup(query: AddressQuery): Promise<{ lat: number; lon: number }
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Geonorge ${res.status}`);
   const body = (await res.json()) as { adresser?: GeoHit[] };
-  return pickHit(query, body.adresser ?? []);
+  return pickHit(query, body.adresser ?? [], !withPostal);
 }
 
 async function remember(env: Env, orgId: string, propertyId: string, query: string, point: { lat: number; lon: number } | null) {
@@ -116,12 +176,24 @@ async function remember(env: Env, orgId: string, propertyId: string, query: stri
     .run();
 }
 
+function lineOf(point: BuildingPoint): string | null {
+  return point.street && point.house_number ? `${point.street} ${point.house_number}${point.house_letter ?? ""}` : null;
+}
+
 /**
- * Eiendommer med koordinater. Adressen slås opp hos Kartverket første gang,
- * og på nytt bare når adressen er endret. Mangler eiendommen adresse, brukes
- * adressen fra Boligmappa-cachen på det første bygget.
+ * Eiendommer med koordinater. Byggenes egne punkter fra bygningsnummeret brukes først.
+ * Ellers slås adressen opp hos Kartverket første gang, og på nytt bare når adressen er endret.
+ * Mangler eiendommen adresse, brukes adressen til det første bygget.
  */
 export async function propertyMap(env: Env, orgId: string): Promise<PropertyMap> {
+  const located: LocateResult = await locateBuildings(env, { orgId, limit: LOCATE_LIMIT, wallMs: LOCATE_WALL_MS }).catch((err) => {
+    console.error("Oppslag av bygningsnumre feilet", err instanceof Error ? err.message : err);
+    return { looked: 0, more: false, failed: true };
+  });
+  if (located.looked > 0) {
+    await fillPropertyAddresses(env, orgId).catch((err) => console.error("Adresse fra bygningsnummer feilet", err instanceof Error ? err.message : err));
+  }
+
   const props = scopeSql({ property: "p.id" });
   const blds = scopeSql({ building: "b.id" });
   const rows = await all<MapRow>(
@@ -152,12 +224,34 @@ export async function propertyMap(env: Env, orgId: string): Promise<PropertyMap>
   for (const building of buildings) {
     if (!buildingAddress.has(building.property_id)) buildingAddress.set(building.property_id, building);
   }
+  const pointRows = await all<BuildingPoint>(
+    env.DB,
+    `SELECT b.property_id, r.lat, r.lon, r.street, r.house_number, r.house_letter, r.postal_code, r.city
+     FROM buildings b
+     JOIN resolved_addresses r ON r.building_number = b.building_number
+     WHERE b.org_id = ? AND r.lat IS NOT NULL AND r.lon IS NOT NULL AND ${blds.sql}
+     ORDER BY b.name`,
+    orgId,
+    ...blds.params,
+  );
+  const buildingPoints = new Map<string, BuildingPoint[]>();
+  for (const point of pointRows) {
+    const list = buildingPoints.get(point.property_id) ?? [];
+    list.push(point);
+    buildingPoints.set(point.property_id, list);
+  }
 
   const points: PropertyMapPoint[] = [];
   const todo: { id: string; query: AddressQuery }[] = [];
   for (const row of rows) {
     const ownStreet = norm(row.address);
-    const fallback = ownStreet ? null : buildingAddress.get(row.id);
+    const placedBuildings = buildingPoints.get(row.id) ?? [];
+    const resolvedFallback = ownStreet ? undefined : placedBuildings.find((p) => lineOf(p));
+    const fallback = ownStreet
+      ? null
+      : resolvedFallback
+        ? { address: lineOf(resolvedFallback), postal_code: resolvedFallback.postal_code, city: resolvedFallback.city }
+        : buildingAddress.get(row.id);
     const street = ownStreet || norm(fallback?.address);
     const postal = ownStreet ? norm(row.postal_code) : norm(fallback?.postal_code);
     const city = ownStreet ? norm(row.city) : norm(fallback?.city);
@@ -171,6 +265,12 @@ export async function propertyMap(env: Env, orgId: string): Promise<PropertyMap>
       address_from: from as PropertyMapPoint["address_from"],
       building_count: row.building_count,
     };
+    if (placedBuildings.length > 0) {
+      const lat = placedBuildings.reduce((sum, p) => sum + p.lat, 0) / placedBuildings.length;
+      const lon = placedBuildings.reduce((sum, p) => sum + p.lon, 0) / placedBuildings.length;
+      points.push({ ...base, lat, lon, geo: "ok" });
+      continue;
+    }
     if (!street) {
       points.push({ ...base, lat: null, lon: null, geo: "none" });
       continue;
@@ -191,28 +291,32 @@ export async function propertyMap(env: Env, orgId: string): Promise<PropertyMap>
   }
 
   const started = Date.now();
+  const batch = todo.slice(0, LOOKUP_LIMIT);
   let looked = 0;
   let failed = false;
-  for (const item of todo) {
-    if (looked >= LOOKUP_LIMIT || Date.now() - started > WALL_MS) break;
-    try {
-      const point = await lookup(item.query);
-      await remember(env, orgId, item.id, item.query.key, point);
-      const target = points.find((p) => p.id === item.id);
-      if (target) {
-        target.lat = point?.lat ?? null;
-        target.lon = point?.lon ?? null;
-        target.geo = point ? "ok" : "miss";
+  let next = 0;
+  const worker = async () => {
+    while (!failed && next < batch.length && Date.now() - started < WALL_MS) {
+      const item = batch[next++]!;
+      try {
+        const point = await lookup(item.query);
+        await remember(env, orgId, item.id, item.query.key, point);
+        const target = points.find((p) => p.id === item.id);
+        if (target) {
+          target.lat = point?.lat ?? null;
+          target.lon = point?.lon ?? null;
+          target.geo = point ? "ok" : "miss";
+        }
+        looked += 1;
+      } catch (err) {
+        failed = true;
+        console.error("Adressesøk feilet", err instanceof Error ? err.message : err);
       }
-      looked += 1;
-    } catch (err) {
-      failed = true;
-      console.error("Adressesøk feilet", err instanceof Error ? err.message : err);
-      break;
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, batch.length) }, worker));
 
-  const pending = !failed && todo.length > looked;
+  const pending = (!failed && todo.length > looked) || (located.more && !located.failed);
   return {
     points,
     pending,

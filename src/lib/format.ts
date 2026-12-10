@@ -37,6 +37,15 @@ export function daysUntil(iso: string | null | undefined): number | null {
   return Math.round((d - today) / 86_400_000);
 }
 
+/** Synlig navn på en Boligmappa-boenhet. Nummeret vises når det finnes, ellers navnet som er lagret. */
+export function boenhetLabel(unitNumber: string | null | undefined, name?: string | null): string {
+  const number = unitNumber?.trim();
+  if (number) return `Boenhet ${number}`;
+  const label = name?.trim() ?? "";
+  if (/^boenhet\b/i.test(label)) return label;
+  return label ? `Boenhet ${label}` : "Boenhet";
+}
+
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} kB`;
@@ -57,6 +66,7 @@ export function formatNumber(n: number | null | undefined): string {
 export const ENTITY_PATHS: Record<string, string> = {
   property: "properties",
   building: "buildings",
+  part: "parts",
   floor: "floors",
   room: "rooms",
   document: "documents",
@@ -82,6 +92,7 @@ const APP_PAGES: Record<string, string> = {
   home: "",
   start: "",
   pult: "pult",
+  utleie: "pult",
   drift: "drift",
   kart: "kart",
   map: "kart",

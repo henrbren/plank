@@ -115,9 +115,10 @@ export async function listMembers(env: Env, orgId: string, viewer: { userId: str
     scope: "all" | "limited";
     expires_at: number | null;
     invited_by: string | null;
+    joined_via: string | null;
   }>(
     env.DB,
-    `SELECT m.user_id, u.email, u.name, m.role, m.created_at, m.can_edit, m.scope, m.expires_at, COALESCE(iu.name, iu.email) AS invited_by
+    `SELECT m.user_id, u.email, u.name, m.role, m.created_at, m.can_edit, m.scope, m.expires_at, COALESCE(iu.name, iu.email) AS invited_by, m.joined_via
      FROM memberships m JOIN users u ON u.id = m.user_id LEFT JOIN users iu ON iu.id = m.invited_by
      WHERE m.org_id = ?
      ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, COALESCE(u.name, u.email)`,
@@ -153,6 +154,7 @@ export async function listMembers(env: Env, orgId: string, viewer: { userId: str
       expires_on: member && r.expires_at ? osloDay(r.expires_at - 1) : null,
       expired: member && r.expires_at != null && r.expires_at <= t,
       invited_by: r.invited_by,
+      joined_domain: r.joined_via?.startsWith("domene:") ? r.joined_via.slice(7) : null,
     };
   });
 }

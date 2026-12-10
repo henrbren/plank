@@ -3,7 +3,8 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { AGENT_TEMPLATES } from "../agent/templates";
 import { describeSchedule, nextRunAt, parseSchedule } from "../agent/schedule";
-import { assertFullScope, isLimited } from "../lib/access";
+import { isLimited } from "../lib/access";
+import { requireAdmin } from "../lib/auth";
 import { logActivity } from "../lib/activity";
 import { all, first, insert, update } from "../lib/db";
 import { badRequest, body, notFound } from "../lib/http";
@@ -66,7 +67,7 @@ async function validateScope(c: { env: AppEnv["Bindings"]; orgId: string }, scop
   if (!scopeId) throw badRequest("Velg eiendom eller bygg for avgrensningen");
   const table = scopeType === "property" ? "properties" : "buildings";
   const row = await first(c.env.DB, `SELECT id FROM ${table} WHERE id = ? AND org_id = ?`, scopeId, c.orgId);
-  if (!row) throw badRequest("Ukjent eiendom/bygg for avgrensningen");
+  if (!row) throw badRequest("Ukjent eiendom eller bygg for avgrensningen");
   return scopeId;
 }
 
@@ -90,7 +91,7 @@ agents.get("/:id", async (c) => {
 });
 
 agents.post("/", async (c) => {
-  assertFullScope("Å lage agenter");
+  requireAdmin(c);
   const input = await body(c, agentSchema);
   const orgId = c.get("orgId");
   const scopeId = await validateScope({ env: c.env, orgId }, input.scope_type, input.scope_id);
@@ -113,7 +114,7 @@ agents.post("/", async (c) => {
 });
 
 agents.patch("/:id", async (c) => {
-  assertFullScope("Å endre agenter");
+  requireAdmin(c);
   const orgId = c.get("orgId");
   const existing = await first<AgentDbRow>(c.env.DB, `SELECT * FROM agents WHERE id = ? AND org_id = ? AND archived = 0`, c.req.param("id"), orgId);
   if (!existing) throw notFound("Agenten");
@@ -131,7 +132,7 @@ agents.patch("/:id", async (c) => {
 });
 
 agents.delete("/:id", async (c) => {
-  assertFullScope("Å slette agenter");
+  requireAdmin(c);
   const res = await c.env.DB.prepare(`UPDATE agents SET archived = 1, schedule = NULL, next_run_at = NULL, updated_at = ? WHERE id = ? AND org_id = ?`)
     .bind(now(), c.req.param("id"), c.get("orgId"))
     .run();

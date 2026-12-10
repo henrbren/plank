@@ -6,7 +6,7 @@ import { LeaseCreateModal, LeaseEditModal, LeasePlaceList, useRemoveLease } from
 import type { DeskAct, DeskCase, DeskHome, DeskRow, DeskTall, OrgOverview } from "@shared/types";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { Journey } from "@/features/onboarding/NextStep";
-import { Badge, Button, ButtonLink, Card, EmptyState, ErrorState, IconButton, KeyValues, Loading, PageHeader, cn, useToast, type Tone } from "@/components/ui";
+import { Badge, Button, ButtonLink, Card, EmptyState, ErrorState, IconButton, KeyValues, Loading, PageHeader, cn, useConfirm, useToast, type Tone } from "@/components/ui";
 
 const TALL = new Set<string>(["ledig", "utlop", "wault", "gap", "restanse", "fart", "ko"]);
 
@@ -26,13 +26,15 @@ export function DeskPage() {
   const panel = useAgentPanel();
   const call = useOrgApi();
   const toast = useToast();
+  const { confirm, dialog } = useConfirm();
   const [params, setParams] = useSearchParams();
   const [seeding, setSeeding] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [add, setAdd] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const desk = useOrgQuery<DeskHome>("/desk");
   const overview = useOrgQuery<OrgOverview>(desk.data?.empty ? "/overview" : null);
-  useSetFocus("org", undefined, "pulten");
+  useSetFocus("org", undefined, "Utleie");
 
   if (desk.isLoading || (desk.data?.empty && overview.isLoading)) return <Loading />;
   if (desk.error || !desk.data) return <ErrorState error={desk.error} />;
@@ -78,6 +80,38 @@ export function DeskPage() {
     }
   };
 
+  const clearSample = async () => {
+    const ok = await confirm({
+      title: "Fjerne demodata?",
+      message: "Utleieeksempelet tas bort. Er demoporteføljen lastet inn, fjernes den også. Det du har lagt inn selv blir liggende.",
+      confirm: "Fjern demodata",
+      danger: true,
+    });
+    if (!ok) return;
+    setClearing(true);
+    try {
+      const res = await call<{ removed: boolean }>("/desk/sample", { method: "DELETE" });
+      toast(res.removed ? "Demodata er fjernet" : "Ingen demodata å fjerne", "ok");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Feil", "bad");
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const addButton = () =>
+    canEdit ? (
+      <Button icon={<Plus className="size-4" />} onClick={() => setAdd(true)}>
+        Legg til
+      </Button>
+    ) : null;
+  const clearButton = () =>
+    isAdmin && data.sample ? (
+      <Button variant="ghost" icon={<Trash2 className="size-4" />} loading={clearing} disabled={seeding} onClick={() => void clearSample()}>
+        Fjern demodata
+      </Button>
+    ) : null;
+
   return (
     <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
       <PageHeader
@@ -85,16 +119,13 @@ export function DeskPage() {
         subtitle="Bolig og næring i samme kø. Sortert på frist, så på beløp."
         actions={
           <>
-            {canEdit && (
-              <Button icon={<Plus className="size-4" />} onClick={() => setAdd(true)}>
-                Legg til
-              </Button>
-            )}
+            {clearButton()}
+            {addButton()}
             {!data.empty && (
               <Button
                 variant="primary"
                 icon={<Sparkles className="size-4" />}
-                onClick={() => panel.ask("Hva bør jeg ta først på utleiepulten i dag? Bolig og næring ligger i samme kø. Bruk desk_today. Ikke finn på tall.", { newConversation: true })}
+                onClick={() => panel.ask("Hva bør jeg ta først i utleie i dag? Bolig og næring ligger i samme kø. Bruk desk_today. Ikke finn på tall.", { newConversation: true })}
               >
                 Hva tar jeg først?
               </Button>
@@ -109,22 +140,44 @@ export function DeskPage() {
         <EmptyState
           icon={<ClipboardList className="size-5" />}
           title="Ingen leieforhold ennå"
-          description="Last inn et eksempel med boliger og næringslokaler. Køen, tallene og neste handling kommer med."
+          description={
+            isAdmin
+              ? "Legg inn et leieforhold, eller last inn et eksempel med boliger og næringslokaler."
+              : "Legg inn det første leieforholdet. Køen, tallene og neste handling kommer med."
+          }
           action={
-            isAdmin && (
-              <Button variant="primary" loading={seeding} onClick={() => void seedDesk()}>
-                Vis utleieeksempel
-              </Button>
+            (canEdit || isAdmin) && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {addButton()}
+                {isAdmin && (
+                  <Button variant="primary" loading={seeding} disabled={clearing} onClick={() => void seedDesk()}>
+                    Vis utleieeksempel
+                  </Button>
+                )}
+                {clearButton()}
+              </div>
             )
           }
         />
       )}
 
-      {data.empty && buildings === 0 && isAdmin && (
-        <p className="text-[13px] text-muted">
-          <button type="button" className="hover:text-ink disabled:opacity-60" disabled={seeding} onClick={() => void seedDesk()}>
-            {seeding ? "Laster …" : "Eller bare utleieeksempelet, uten FDV-demoen"}
-          </button>
+      {data.empty && buildings === 0 && (canEdit || isAdmin) && (
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted">
+          {canEdit && (
+            <button type="button" className="hover:text-ink" onClick={() => setAdd(true)}>
+              Legg til leieforhold
+            </button>
+          )}
+          {isAdmin && (
+            <button type="button" className="hover:text-ink disabled:opacity-60" disabled={seeding || clearing} onClick={() => void seedDesk()}>
+              {seeding ? "Laster …" : "Eller bare utleieeksempelet, uten FDV-demoen"}
+            </button>
+          )}
+          {isAdmin && data.sample && (
+            <button type="button" className="hover:text-ink disabled:opacity-60" disabled={clearing || seeding} onClick={() => void clearSample()}>
+              {clearing ? "Fjerner …" : "Fjern demodata"}
+            </button>
+          )}
         </p>
       )}
 
@@ -180,8 +233,15 @@ export function DeskPage() {
               <LeasePlaceList places={data.aside} canEdit={canEdit} />
             </div>
           )}
+          {(canEdit || (isAdmin && data.sample)) && (
+            <div className="mt-6 flex flex-wrap items-center gap-2">
+              {addButton()}
+              {clearButton()}
+            </div>
+          )}
         </>
       )}
+      {dialog}
       <LeaseCreateModal open={add} onClose={() => setAdd(false)} />
       <LeaseEditModal open={editId != null} target={editId ? { caseId: editId } : null} onClose={() => setEditId(null)} />
     </div>
@@ -228,7 +288,7 @@ export function DeskCasePage() {
   const [edit, setEdit] = useState(false);
   const { remove, dialog } = useRemoveLease();
   const q = useOrgQuery<DeskCase>(caseId ? `/desk/cases/${encodeURIComponent(caseId)}` : null);
-  useSetFocus("org", undefined, q.data ? `saken «${q.data.title}» (${q.data.id}) på pulten` : "pulten");
+  useSetFocus("org", undefined, q.data ? `saken «${q.data.title}» (${q.data.id}) i Utleie` : "Utleie");
 
   if (q.isLoading) return <Loading />;
   if (q.error || !q.data) return <ErrorState error={q.error} />;
@@ -271,7 +331,7 @@ export function DeskCasePage() {
   return (
     <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
       <PageHeader
-        crumbs={[{ label: "Pult", to: back }, { label: item.laneLabel }]}
+        crumbs={[{ label: "Utleie", to: back }, { label: item.laneLabel }]}
         title={item.title}
         subtitle={item.place}
         actions={
@@ -297,7 +357,7 @@ export function DeskCasePage() {
               icon={<Sparkles className="size-4" />}
               onClick={() =>
                 panel.ask(
-                  `Forklar saken ${item.id} på utleiepulten og gjør neste handling. Bruk desk_case og desk_act. Ikke finn på tall, og ikke send e-post.`,
+                  `Forklar saken ${item.id} i utleie og gjør neste handling. Bruk desk_case og desk_act. Ikke finn på tall, og ikke send e-post.`,
                   { newConversation: true },
                 )
               }

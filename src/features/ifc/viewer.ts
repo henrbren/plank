@@ -13,7 +13,24 @@ export interface StoreyInfo {
   name: string;
   elevation: number | null;
   elementCount: number;
-  spaces: { expressID: number; guid: string; name: string; long_name: string | null; area: number | null }[];
+  spaces: {
+    expressID: number;
+    guid: string;
+    name: string;
+    long_name: string | null;
+    area: number | null;
+    /** Større rom i samme etasje som dette rommet ligger inni (leilighet, P-rom …), minste først */
+    within: string[];
+  }[];
+}
+
+/** Gulvflaten til et rom: oppovervendte trekanter projisert på planet (x, z) */
+interface Footprint {
+  tris: number[];
+  area: number;
+  /** Et punkt som sikkert ligger inni rommet (midten av den største trekanten) */
+  px: number;
+  pz: number;
 }
 
 export interface ElementInfo {
@@ -74,6 +91,7 @@ export class IfcViewer {
   meshes = new Map<number, THREE.Mesh>();
   private storeyOfElement = new Map<number, number>();
   private storeyNames = new Map<number, { name: string; guid: string }>();
+  private footprints = new Map<number, Footprint>();
   private materials = new Map<string, THREE.MeshLambertMaterial>();
   private highlightMat = new THREE.MeshLambertMaterial({ color: 0xd08a4f, emissive: 0x6a3410, depthTest: true });
   private selected: number | null = null;
@@ -138,6 +156,10 @@ export class IfcViewer {
     const tmp = new THREE.Matrix4();
     this.ifc.StreamAllMeshes(this.modelID, (flat) => {
       const type = this.ifc.GetLineType(this.modelID, flat.expressID);
+      if (type === WebIFC.IFCSPACE) {
+        this.readFootprint(flat.expressID, flat.geometries as unknown as { size(): number; get(i: number): WebIFC.PlacedGeometry });
+        return;
+      }
       if (SKIP_GEOMETRY.has(type)) return;
       const parts: THREE.BufferGeometry[] = [];
       let color: { x: number; y: number; z: number; w: number } | null = null;
@@ -188,6 +210,53 @@ export class IfcViewer {
     onProgress("");
   }
 
+  private readFootprint(expressID: number, placed: { size(): number; get(i: number): WebIFC.PlacedGeometry }) {
+    const tris: number[] = [];
+    let area = 0;
+    let best = 0;
+    let px = 0;
+    let pz = 0;
+    const m = new THREE.Matrix4();
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    const c = new THREE.Vector3();
+    for (let i = 0; i < placed.size(); i++) {
+      const pg = placed.get(i);
+      const geom = this.ifc.GetGeometry(this.modelID, pg.geometryExpressID) as unknown as {
+        GetVertexData(): number;
+        GetVertexDataSize(): number;
+        GetIndexData(): number;
+        GetIndexDataSize(): number;
+        delete(): void;
+      };
+      const verts = this.ifc.GetVertexArray(geom.GetVertexData(), geom.GetVertexDataSize());
+      const index = this.ifc.GetIndexArray(geom.GetIndexData(), geom.GetIndexDataSize());
+      m.fromArray(pg.flatTransformation);
+      const at = (v: THREE.Vector3, k: number) => v.set(verts[k * 6]!, verts[k * 6 + 1]!, verts[k * 6 + 2]!).applyMatrix4(m);
+      for (let t = 0; t + 2 < index.length; t += 3) {
+        at(a, index[t]!);
+        at(b, index[t + 1]!);
+        at(c, index[t + 2]!);
+        const nx = (b.y - a.y) * (c.z - a.z) - (b.z - a.z) * (c.y - a.y);
+        const ny = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z);
+        const nz = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        const len = Math.hypot(nx, ny, nz);
+        // Bare gulvet/taket teller, og bare én av dem (de som peker opp)
+        if (len === 0 || ny / len < 0.7) continue;
+        const triArea = len / 2;
+        tris.push(a.x, a.z, b.x, b.z, c.x, c.z);
+        area += triArea;
+        if (triArea > best) {
+          best = triArea;
+          px = (a.x + b.x + c.x) / 3;
+          pz = (a.z + b.z + c.z) / 3;
+        }
+      }
+      geom.delete();
+    }
+    if (tris.length > 0) this.footprints.set(expressID, { tris, area, px, pz });
+  }
+
   private async buildSpatialIndex() {
     type Node = { expressID: number; type: string; children: Node[] };
     const root = (await this.ifc.properties.getSpatialStructure(this.modelID, false)) as Node;
@@ -217,11 +286,26 @@ export class IfcViewer {
       for (const e of elements) {
         if (this.ifc.GetLineType(this.modelID, e) !== WebIFC.IFCSPACE) continue;
         const sp = this.ifc.GetLine(this.modelID, e);
-        spaces.push({ expressID: e, guid: val(sp?.GlobalId) ?? String(e), name: val(sp?.Name) ?? "Rom", long_name: val(sp?.LongName), area: await this.spaceArea(e) });
+        spaces.push({ expressID: e, guid: val(sp?.GlobalId) ?? String(e), name: val(sp?.Name) ?? "Rom", long_name: val(sp?.LongName), area: await this.spaceArea(e), within: [] });
       }
+      this.nestSpaces(spaces);
       out.push({ expressID: id, guid: info.guid, name: info.name, elevation: Number.isFinite(elevation) ? elevation : null, elementCount: elements.length, spaces });
     }
     return out.sort((a, b) => (a.elevation ?? 0) - (b.elevation ?? 0));
+  }
+
+  /** Finner hvilke rom som ligger inni større rom i samme etasje, f.eks. bad og soverom inni en leilighet */
+  private nestSpaces(spaces: StoreyInfo["spaces"]) {
+    const shaped = spaces.flatMap((s) => {
+      const f = this.footprints.get(s.expressID);
+      return f ? [{ s, f }] : [];
+    });
+    for (const inner of shaped) {
+      const outer = shaped
+        .filter((o) => o !== inner && o.f.area > inner.f.area * 1.02 && containsPoint(o.f.tris, inner.f.px, inner.f.pz))
+        .sort((x, y) => x.f.area - y.f.area);
+      inner.s.within = outer.slice(0, 8).map((o) => o.s.guid);
+    }
   }
 
   private async spaceArea(id: number): Promise<number | null> {
@@ -379,6 +463,20 @@ export class IfcViewer {
       /* ignorer */
     }
   }
+}
+
+/** Ligger punktet (x, z) i en av trekantene? tris er flate trekanter [ax, az, bx, bz, cx, cz, …] */
+function containsPoint(tris: number[], x: number, z: number): boolean {
+  for (let i = 0; i + 5 < tris.length; i += 6) {
+    const [ax, az, bx, bz, cx, cz] = [tris[i]!, tris[i + 1]!, tris[i + 2]!, tris[i + 3]!, tris[i + 4]!, tris[i + 5]!];
+    const d1 = (x - bx) * (az - bz) - (ax - bx) * (z - bz);
+    const d2 = (x - cx) * (bz - cz) - (bx - cx) * (z - cz);
+    const d3 = (x - ax) * (cz - az) - (cx - ax) * (z - az);
+    const neg = d1 < 0 || d2 < 0 || d3 < 0;
+    const pos = d1 > 0 || d2 > 0 || d3 > 0;
+    if (!(neg && pos)) return true;
+  }
+  return false;
 }
 
 /** Slår sammen geometrier med samme attributter (posisjon, normal, indeks) */

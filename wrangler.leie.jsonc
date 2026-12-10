@@ -41,9 +41,13 @@
     "EMAIL_FROM": "Plank <hei@plank.vixon.no>",
     "DEFAULT_MODEL": "claude-sonnet-5-5",
     "ALLOWED_EMAIL_DOMAINS": "",
-    "ADMIN_EMAILS": "henrik@vixon.no",
+    "ADMIN_EMAILS": "henrik@vixon.no,jonas.havord@laft.io",
     "DEV_MODE": "false",
     "STRIPE_PRICE_ID": "price_1UOdezInpBZEU4w8iIQ0xlnC",
-    "STRIPE_PRICE_ID_PRO": "price_1UTjzVInpBZEU4w8tTdPT0mT"
+    "STRIPE_PRICE_ID_PRO": "price_1UTjzVInpBZEU4w8tTdPT0mT",
+    "STRIPE_PRICE_ID_BASIS": "price_1Uix91InpBZEU4w8c4g3MJMs",
+    "STRIPE_PRICE_ID_BASIS_YEARLY": "price_1Uix91InpBZEU4w8P5F8Np2H",
+    "STRIPE_PRICE_ID_YEARLY": "price_1Uix92InpBZEU4w8mEWDbFLT",
+    "STRIPE_PRICE_ID_PRO_YEARLY": "price_1Uix92InpBZEU4w85bdnYG1L"
   }
 }

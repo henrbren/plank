@@ -1,0 +1,121 @@
+- generic [ref=f1e6]:
+  - complementary [ref=f1e7]:
+    - generic [ref=f1e8]:
+      - button "Test Plank" [ref=f1e12]:
+        - generic [ref=f1e19]:
+          - generic [ref=f1e20]: Test
+          - generic [ref=f1e21]: Plank
+      - button "Søk … ⌘K" [ref=f1e26]:
+        - generic [ref=f1e30]: Søk …
+        - generic [ref=f1e31]: ⌘K
+      - navigation [ref=f1e32]:
+        - link "Oversikt" [ref=f1e33] [cursor=pointer]:
+          - /url: /o/org_localtest
+        - link "Kart" [ref=f1e39] [cursor=pointer]:
+          - /url: /o/org_localtest/kart
+        - link "Oppgaver" [ref=f1e44] [cursor=pointer]:
+          - /url: /o/org_localtest/tasks
+        - link "Dokumenter" [ref=f1e50] [cursor=pointer]:
+          - /url: /o/org_localtest/documents
+        - link "Komponenter" [ref=f1e56] [cursor=pointer]:
+          - /url: /o/org_localtest/components
+        - link "Sider" [ref=f1e61] [cursor=pointer]:
+          - /url: /o/org_localtest/artifacts
+        - generic [ref=f1e69]:
+          - generic [ref=f1e70]: Mine sider
+          - generic [ref=f1e71]:
+            - link "Eiendomspuls – tilstand, oppgaver og dokumentasjon" [ref=f1e72] [cursor=pointer]:
+              - /url: /o/org_localtest/artifacts/art_0mv17y53dob3xyaplek
+            - link "Leverandører" [ref=f1e80] [cursor=pointer]:
+              - /url: /o/org_localtest/artifacts/art_0mw4yuvtcloa0ijjfte
+      - generic [ref=f1e88]:
+        - generic [ref=f1e89]: Portefølje
+        - button "Legg til" [ref=f1e93]
+      - generic [ref=f1e95]:
+        - generic [ref=f1e96]:
+          - generic [ref=f1e97]:
+            - button "Skjul" [ref=f1e98]
+            - link "Elvebakken borettslag (demo)" [ref=f1e101] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y526q8hzz4oabu
+          - generic [ref=f1e108]:
+            - button "Vis" [ref=f1e109]
+            - link "Blokk 1" [ref=f1e112] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y5266xh2e21l0p
+        - generic [ref=f1e119]:
+          - generic [ref=f1e120]:
+            - button "Skjul" [ref=f1e121]
+            - link "Sagbruket kontorpark (demo)" [ref=f1e124] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y525si45dvzten
+          - generic [ref=f1e131]:
+            - button "Vis" [ref=f1e132]
+            - link "Hovedbygg" [ref=f1e135] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525l7h3i1tkhe
+          - generic [ref=f1e143]:
+            - button "Vis" [ref=f1e144]
+            - link "Lagerhall" [ref=f1e147] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525xfez0xmsi5
+      - button "AI-bruk 0 %" [ref=f1e156]:
+        - generic [ref=f1e157]: AI-bruk
+        - generic [ref=f1e158]: 0 %
+      - button "H Henrik" [ref=f1e162]:
+        - generic [ref=f1e163]: H
+        - generic [ref=f1e164]: Henrik
+  - main [ref=f1e165]:
+    - generic [ref=f1e166]:
+      - generic [ref=f1e168]:
+        - generic [ref=f1e169]:
+          - generic [ref=f1e170]: 3 komponenter har service på overtid
+          - generic [ref=f1e171]: Se hva som bør gjøres først.
+        - link "Se service" [ref=f1e172] [cursor=pointer]:
+          - /url: /o/org_localtest/components?forfalt=1
+      - generic [ref=f1e175]:
+        - generic [ref=f1e177]:
+          - generic [ref=f1e183]:
+            - heading "Dokumenter" [level=1] [ref=f1e184]
+            - generic [ref=f1e185]: FDV-dokumentasjon, produktdatablad, tegninger, rapporter og IFC-modeller. Tekst hentes ut og indekseres automatisk.
+          - button "Last opp" [ref=f1e187]
+        - generic [ref=f1e191]:
+          - searchbox "Søk på navn, adresse eller nummer" [ref=f1e193]
+          - combobox [ref=f1e194]:
+            - option "Bygg og boenheter"
+            - option "Bare bygg"
+            - option "Bare boenheter" [selected]
+          - textbox "Søk i innholdet …" [ref=f1e199]
+        - paragraph [ref=f1e200]: 3 bygg · 2 boenheter · 2 synlige
+        - generic [ref=f1e201]:
+          - button "Boenhet 0 dokumenter Elvebakken borettslag (demo) Elvebakken 10, 1960 Løken gnr 88 / bnr 12" [ref=f1e223] [cursor=pointer]:
+            - generic [ref=f1e224]:
+              - generic [ref=f1e225]: Boenhet
+              - generic [ref=f1e226]: 0 dokumenter
+            - generic [ref=f1e227]: Elvebakken borettslag (demo)
+            - generic [ref=f1e228]: Elvebakken 10, 1960 Løken
+            - generic [ref=f1e229]: gnr 88 / bnr 12
+          - button "Boenhet 5 dokumenter Sagbruket kontorpark (demo) Sagbruksveien 4, 0473 Oslo H0301, H0302 gnr 220 / bnr 45" [ref=f1e230] [cursor=pointer]:
+            - generic [ref=f1e231]:
+              - generic [ref=f1e232]: Boenhet
+              - generic [ref=f1e233]: 5 dokumenter
+            - generic [ref=f1e234]: Sagbruket kontorpark (demo)
+            - generic [ref=f1e235]: Sagbruksveien 4, 0473 Oslo
+            - generic [ref=f1e236]: H0301, H0302
+            - generic [ref=f1e237]: gnr 220 / bnr 45
+  - complementary [ref=f1e238]:
+    - generic [ref=f1e239]:
+      - button "Hjelp" [ref=f1e242]:
+        - generic "Gnisten" [ref=f1e243]
+      - button "Historikk" [ref=f1e254]
+      - button "Ny samtale" [ref=f1e259]
+      - button "Lukk panel (⌘J)" [ref=f1e261]
+    - generic [ref=f1e266]:
+      - generic [ref=f1e267]:
+        - generic "Gnisten" [ref=f1e268]
+        - generic [ref=f1e276]: Hjelp
+        - generic [ref=f1e277]: Forklarer hvordan Plank brukes, og holder hjelpesenteret oppdatert med skjermbilder.
+      - generic [ref=f1e278]:
+        - button "Hvordan laster jeg opp FDV-dokumentasjon?" [ref=f1e279]
+        - button "Hvordan registrerer jeg et avvik?" [ref=f1e280]
+        - button "Hvor ser jeg service som forfaller?" [ref=f1e281]
+    - generic [ref=f1e283]:
+      - textbox "Spør Hjelp …" [ref=f1e284]
+      - generic [ref=f1e285]:
+        - generic [ref=f1e286]: Enter sender · Shift+Enter ny linje
+        - button "Send" [disabled] [ref=f1e287]

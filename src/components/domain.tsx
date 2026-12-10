@@ -132,10 +132,10 @@ const EYE: Record<AgentShape, { x: number; y: number }> = {
 };
 
 /** Liten figur: form, farge og to øyne. Gamle ikonnavn tegnes som nærmeste form. */
-export function AgentAvatar({ icon, color, size = "md" }: { icon?: string | null; color?: string | null; size?: "sm" | "md" | "lg" }) {
+export function AgentAvatar({ icon, color, size = "md" }: { icon?: string | null; color?: string | null; size?: "xs" | "sm" | "md" | "lg" | "xl" }) {
   const shape = agentShape(icon);
   const c = agentColor(color);
-  const dim = { sm: "size-7", md: "size-9", lg: "size-12" }[size];
+  const dim = { xs: "size-5", sm: "size-7", md: "size-9", lg: "size-12", xl: "size-16" }[size];
   const eye = EYE[shape];
   return (
     <span className={cn("inline-flex shrink-0", dim)} title={AGENT_SHAPES.find((s) => s.id === shape)?.label}>
@@ -218,7 +218,13 @@ export function DocKindBadge({ kind }: { kind: DocumentKind }) {
   return <Badge>{DOCUMENT_KINDS[kind] ?? kind}</Badge>;
 }
 
-export function DocStatus({ status, error }: { status: DocumentStatus; error?: string | null }) {
+export function DocStatus({ status, error, held }: { status: DocumentStatus; error?: string | null; held?: boolean }) {
+  if (status === "stored" && held)
+    return (
+      <span title="Lagret. AI leser dokumentet når abonnementet er startet.">
+        <Badge tone="warn">Venter på abonnement</Badge>
+      </span>
+    );
   if (status === "processing")
     return (
       <Badge tone="info" className="animate-pulse">

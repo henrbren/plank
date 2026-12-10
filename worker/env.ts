@@ -24,6 +24,11 @@ export interface Env {
   ANTHROPIC_API_KEY?: string;
   ANTHROPIC_BASE_URL?: string;
   RESEND_API_KEY?: string;
+  /** Signeringsnøkkelen (whsec_…) til Resend-webhooken: levert, bounce og klage på salgs-e-post */
+  RESEND_WEBHOOK_SECRET?: string;
+  RESEND_BASE_URL?: string;
+  /** Avsender for salgs-e-post, helst på et eget underdomene så innloggingslenkene ikke rammes */
+  OUTREACH_FROM?: string;
 
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
@@ -33,6 +38,10 @@ export interface Env {
   STRIPE_PRICE_ID?: string;
   /** Månedspris for Pro */
   STRIPE_PRICE_ID_PRO?: string;
+  /** Årspriser. Uten dem kan planen bare betales månedlig. */
+  STRIPE_PRICE_ID_BASIS_YEARLY?: string;
+  STRIPE_PRICE_ID_YEARLY?: string;
+  STRIPE_PRICE_ID_PRO_YEARLY?: string;
 
   BOLIGMAPPA_CLIENT_ID?: string;
   BOLIGMAPPA_CLIENT_SECRET?: string;
@@ -57,6 +66,8 @@ export interface SessionUser {
   id: string;
   email: string;
   name: string | null;
+  /** Plattformadmin som er logget inn som brukeren */
+  impersonator?: { id: string; email: string; name: string | null };
 }
 
 export interface AppVariables {

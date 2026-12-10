@@ -156,6 +156,7 @@ export function activityScopeSql(alias = "a", a = currentAccess()): { sql: strin
     sql: `(
       (${alias}.entity_type = 'property' AND ${alias}.entity_id ${inB})
       OR (${alias}.entity_type = 'building' AND ${alias}.entity_id ${inB})
+      OR (${alias}.entity_type = 'part' AND ${alias}.entity_id IN (SELECT id FROM building_parts WHERE building_id ${inB}))
       OR (${alias}.entity_type = 'floor' AND ${alias}.entity_id IN (SELECT id FROM floors WHERE building_id ${inB}))
       OR (${alias}.entity_type = 'room' AND ${alias}.entity_id IN (SELECT id FROM rooms WHERE building_id ${inB}))
       OR (${alias}.entity_type = 'component' AND ${alias}.entity_id IN (SELECT id FROM components WHERE building_id ${inB}))
@@ -163,15 +164,16 @@ export function activityScopeSql(alias = "a", a = currentAccess()): { sql: strin
       OR ${placed("tasks")}
       OR ${placed("artifacts")}
     )`,
-    params: [visibleProps, b, b, b, b, b, fullProps, b, fullProps, b, fullProps],
+    params: [visibleProps, b, b, b, b, b, b, fullProps, b, fullProps, b, fullProps],
   };
 }
 
-export type PlaceKind = "property" | "building" | "floor" | "room" | "component" | "document" | "task" | "artifact";
+export type PlaceKind = "property" | "building" | "part" | "floor" | "room" | "component" | "document" | "task" | "artifact";
 
 const LOCATE: Record<PlaceKind, string> = {
   property: `SELECT id AS property_id, NULL AS building_id FROM properties WHERE id = ? AND org_id = ?`,
   building: `SELECT property_id, id AS building_id FROM buildings WHERE id = ? AND org_id = ?`,
+  part: `SELECT NULL AS property_id, building_id FROM building_parts WHERE id = ? AND org_id = ?`,
   floor: `SELECT NULL AS property_id, building_id FROM floors WHERE id = ? AND org_id = ?`,
   room: `SELECT NULL AS property_id, building_id FROM rooms WHERE id = ? AND org_id = ?`,
   component: `SELECT NULL AS property_id, building_id FROM components WHERE id = ? AND org_id = ?`,
@@ -201,6 +203,8 @@ const READ_ONLY_ALLOWED = [
   { method: "PATCH", path: /^\/api\/orgs\/[^/]+\/conversations\/[^/]+$/ },
   { method: "DELETE", path: /^\/api\/orgs\/[^/]+\/conversations\/[^/]+$/ },
   { method: "PATCH", path: /^\/api\/orgs\/[^/]+\/bm-notify$/ },
+  { method: "POST", path: /^\/api\/orgs\/[^/]+\/clicks\/?$/ },
+  { method: "POST", path: /^\/api\/orgs\/[^/]+\/showcase\/events$/ },
 ];
 
 /** Lesetilgang: stopper alle endringer, men brukeren kan fortsatt snakke med agentene */

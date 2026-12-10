@@ -1,11 +1,14 @@
-import { PLANS, planOf, type CreditPack, type PlanId } from "../../shared/types";
+import { PLANS, planOf, type BillingInterval, type CreditPack, type PlanId } from "../../shared/types";
 import type { Env } from "../env";
 import { logActivity } from "./activity";
-import { planForPrice, setPlan, stripePriceFor } from "./billing";
+import { setPlan, stripePriceFor, termsForPrice } from "./billing";
+import { releaseHeldDocuments } from "./boligmappa";
 import { grantCreditPack, revokeCreditPayment } from "./credits";
 import { first } from "./db";
 import { emailConfigured, sendEmail, subscriptionStartedEmail } from "./email";
 import { ApiError } from "./http";
+import { brandOrigin } from "./brand";
+import { logFunnel } from "../services/funnel";
 
 const STRIPE_API = "https://api.stripe.com/v1";
 const STRIPE_VERSION = "2026-09-30.endive";
@@ -72,10 +75,9 @@ export async function ensureStripeCustomer(env: Env, orgId: string, email: strin
 
 export async function createSubscriptionCheckout(
   env: Env,
-  opts: { orgId: string; customerId: string; plan: PlanId; successUrl: string; cancelUrl: string },
+  opts: { orgId: string; customerId: string; plan: PlanId; interval: BillingInterval; successUrl: string; cancelUrl: string },
 ): Promise<string> {
-  const price = stripePriceFor(env, opts.plan);
-  if (!price) throw new ApiError(503, `${PLANS[opts.plan].name} har ingen pris i Stripe ennå`);
+  const price = priceOrThrow(env, opts.plan, opts.interval);
   const session = await stripeForm(env, "/checkout/sessions", {
     mode: "subscription",
     customer: opts.customerId,
@@ -88,12 +90,65 @@ export async function createSubscriptionCheckout(
     "line_items[0][quantity]": "1",
     "metadata[org_id]": opts.orgId,
     "metadata[plan]": opts.plan,
+    "metadata[interval]": opts.interval,
     "subscription_data[metadata][org_id]": opts.orgId,
     integration_identifier: INTEGRATION_ID,
   });
   const url = session.url;
   if (typeof url !== "string" || !url) throw new ApiError(502, "Stripe returnerte ingen betalingslenke");
   return url;
+}
+
+function priceOrThrow(env: Env, plan: PlanId, interval: BillingInterval): string {
+  const price = stripePriceFor(env, plan, interval);
+  if (!price) throw new ApiError(503, `${PLANS[plan].name} kan ikke betales ${interval === "year" ? "årlig" : "månedlig"} ennå`);
+  return price;
+}
+
+/**
+ * Abonnement som betales med faktura (30 dager) i stedet for kort. Fakturaen sendes på e-post fra Stripe,
+ * og abonnementet er aktivt med en gang.
+ */
+export async function createInvoiceSubscription(
+  env: Env,
+  opts: { orgId: string; customerId: string; plan: PlanId; interval: BillingInterval; email: string; reference: string; orgNr: string | null },
+): Promise<{ subscriptionId: string; invoiceUrl: string | null }> {
+  const price = priceOrThrow(env, opts.plan, opts.interval);
+  const fields: Record<string, string> = { email: opts.email, "preferred_locales[0]": "nb" };
+  const custom = [
+    ["Org.nr.", opts.orgNr],
+    ["Deres ref.", opts.reference],
+  ].filter((f): f is [string, string] => Boolean(f[1]));
+  custom.forEach(([name, value], i) => {
+    fields[`invoice_settings[custom_fields][${i}][name]`] = name;
+    fields[`invoice_settings[custom_fields][${i}][value]`] = value.slice(0, 140);
+  });
+  await stripeForm(env, `/customers/${opts.customerId}`, fields);
+
+  const sub = await stripeForm(
+    env,
+    "/subscriptions",
+    {
+      customer: opts.customerId,
+      "items[0][price]": price,
+      collection_method: "send_invoice",
+      days_until_due: "30",
+      "metadata[org_id]": opts.orgId,
+      "metadata[plan]": opts.plan,
+      "expand[0]": "latest_invoice",
+    },
+    { "Idempotency-Key": `plank-invoice-sub-${opts.orgId}-${opts.plan}-${opts.interval}-${Math.floor(Date.now() / 600_000)}` },
+  );
+  const subscriptionId = String(sub.id);
+  let invoice = sub.latest_invoice as StripeObject | null;
+  try {
+    if (invoice && invoice.status === "draft") invoice = await stripeForm(env, `/invoices/${String(invoice.id)}/finalize`, {});
+    if (invoice && invoice.status === "open") invoice = await stripeForm(env, `/invoices/${String(invoice.id)}/send`, {});
+  } catch (err) {
+    // Stripe sender fakturaen selv når den blir endelig. Abonnementet står uansett.
+    console.warn("Kunne ikke sende fakturaen med en gang", subscriptionId, err);
+  }
+  return { subscriptionId, invoiceUrl: typeof invoice?.hosted_invoice_url === "string" ? invoice.hosted_invoice_url : null };
 }
 
 function priceOfSubscription(sub: StripeObject): string | null {
@@ -105,18 +160,24 @@ function priceOfSubscription(sub: StripeObject): string | null {
  * Bytter pris på abonnementet. Stripe fakturerer mellomlegget med en gang (eller gir tilgode ved nedgradering).
  * Krever betalingen handling, blir byttet stående til fakturaen er betalt, og payUrl peker dit.
  */
-export async function changeSubscriptionPlan(env: Env, subscriptionId: string, plan: PlanId): Promise<{ applied: boolean; payUrl: string | null }> {
-  const price = stripePriceFor(env, plan);
-  if (!price) throw new ApiError(503, `${PLANS[plan].name} har ingen pris i Stripe ennå`);
+export async function changeSubscriptionPlan(
+  env: Env,
+  subscriptionId: string,
+  plan: PlanId,
+  interval: BillingInterval,
+): Promise<{ applied: boolean; payUrl: string | null }> {
+  const price = priceOrThrow(env, plan, interval);
   const sub = await stripeGet(env, `/subscriptions/${subscriptionId}`);
   const item = (sub.items as { data?: { id: string }[] } | undefined)?.data?.[0];
   if (!item) throw new ApiError(502, "Fant ikke abonnementet i Stripe");
   if (priceOfSubscription(sub) === price) return { applied: true, payUrl: null };
+  // Med faktura er det ingen kortbetaling som kan feile, så byttet gjelder med en gang og mellomlegget faktureres
+  const invoiced = sub.collection_method === "send_invoice";
   const updated = await stripeForm(env, `/subscriptions/${subscriptionId}`, {
     "items[0][id]": item.id,
     "items[0][price]": price,
     proration_behavior: "always_invoice",
-    payment_behavior: "pending_if_incomplete",
+    payment_behavior: invoiced ? "allow_incomplete" : "pending_if_incomplete",
     "expand[0]": "latest_invoice",
   });
   if (!updated.pending_update) return { applied: true, payUrl: null };
@@ -217,10 +278,21 @@ async function syncPlan(env: Env, orgId: string, plan: PlanId | null): Promise<v
   });
 }
 
-async function activateSubscription(env: Env, orgId: string, customerId: string | null, subscriptionId: string | null, plan: PlanId | null): Promise<void> {
-  const prev = await first<{ billing_status: string; name: string; plan: string }>(env.DB, `SELECT billing_status, name, plan FROM orgs WHERE id = ?`, orgId);
+/** Månedlig eller årlig, og om det betales med faktura. Følger abonnementet i Stripe. */
+async function syncTerms(env: Env, orgId: string, sub: StripeObject): Promise<void> {
+  const terms = termsForPrice(env, priceOfSubscription(sub));
+  const invoiced = sub.collection_method === "send_invoice" ? 1 : 0;
+  await env.DB.prepare(`UPDATE orgs SET billing_interval = COALESCE(?, billing_interval), invoiced = ? WHERE id = ?`)
+    .bind(terms?.interval ?? null, invoiced, orgId)
+    .run();
+}
+
+export async function activateSubscription(env: Env, orgId: string, customerId: string | null, subscriptionId: string | null, plan: PlanId | null): Promise<void> {
+  const prev = await first<{ billing_status: string; name: string; plan: string; brand: string | null }>(env.DB, `SELECT billing_status, name, plan, brand FROM orgs WHERE id = ?`, orgId);
   await setBilling(env, orgId, { status: "active", customerId, subscriptionId, note: null });
   await syncPlan(env, orgId, plan);
+  await releaseHeldDocuments(env, orgId).catch((err) => console.error("Kunne ikke slippe dokumenter", orgId, err));
+  if (prev && prev.billing_status !== "active") await logFunnel(env, orgId, "paid", { detail: plan ?? prev.plan, once: "ever" });
   if (!prev || prev.billing_status === "active" || !emailConfigured(env)) return;
   const owner = await first<{ email: string }>(
     env.DB,
@@ -228,7 +300,7 @@ async function activateSubscription(env: Env, orgId: string, customerId: string 
     orgId,
   );
   if (!owner?.email) return;
-  const base = env.APP_URL.replace(/\/$/, "");
+  const base = brandOrigin(env, prev.brand);
   const mail = subscriptionStartedEmail(prev.name, planOf(plan ?? prev.plan), `${base}/o/${orgId}/abonnement`);
   try {
     await sendEmail(env, { to: owner.email, ...mail, idempotencyKey: `plank-sub-started-${orgId}` });
@@ -300,7 +372,8 @@ export async function applyStripeEvent(env: Env, event: StripeEvent): Promise<vo
     const orgId = await findOrgId(env, customerId, subscriptionId, typeof obj.metadata === "object" && obj.metadata ? (obj.metadata as StripeObject).org_id as string : null);
     if (!orgId) return;
     const status = event.type === "customer.subscription.deleted" ? "canceled" : mapSubscriptionStatus(obj.status);
-    const plan = planForPrice(env, priceOfSubscription(obj));
+    const plan = termsForPrice(env, priceOfSubscription(obj))?.plan ?? null;
+    if (status !== "canceled") await syncTerms(env, orgId, obj);
     if (status === "active") {
       await activateSubscription(env, orgId, customerId, subscriptionId, plan);
     } else {

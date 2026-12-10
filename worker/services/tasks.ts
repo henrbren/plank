@@ -11,6 +11,7 @@ import { resolveWritableLocation } from "./portfolio";
 const taskFields = {
   property_id: optId(),
   building_id: optId(),
+  part_id: optId(),
   floor_id: optId(),
   room_id: optId(),
   component_id: optId(),
@@ -34,6 +35,7 @@ export const taskPatchSchema = z.object(taskFields).partial();
 const TASK_FIELDS = [
   "property_id",
   "building_id",
+  "part_id",
   "floor_id",
   "room_id",
   "component_id",
@@ -53,6 +55,8 @@ export interface TaskFilter {
   type?: string | null;
   property_id?: string | null;
   building_id?: string | null;
+  part_id?: string | null;
+  room_id?: string | null;
   component_id?: string | null;
   due_before?: string | null;
   q?: string | null;
@@ -74,6 +78,8 @@ export async function listTasks(env: Env, orgId: string, f: TaskFilter = {}): Pr
   if (f.type) where.push("t.type = ?"), params.push(f.type);
   if (f.property_id) where.push("t.property_id = ?"), params.push(f.property_id);
   if (f.building_id) where.push("t.building_id = ?"), params.push(f.building_id);
+  if (f.part_id) where.push("t.part_id = ?"), params.push(f.part_id);
+  if (f.room_id) where.push("t.room_id = ?"), params.push(f.room_id);
   if (f.component_id) where.push("t.component_id = ?"), params.push(f.component_id);
   if (f.due_before) where.push("t.due_date IS NOT NULL AND t.due_date <= ?"), params.push(f.due_before);
   if (f.q) where.push("(t.title LIKE ? OR t.description LIKE ?)"), params.push(`%${f.q}%`, `%${f.q}%`);
@@ -101,14 +107,14 @@ async function locationFor(env: Env, orgId: string, input: Partial<z.infer<typeo
   // Komponenten gir plassering hvis ingen annen er oppgitt
   let loc: Partial<z.infer<typeof taskSchema>> = input;
   if (input.component_id) {
-    const c = await first<{ building_id: string | null; floor_id: string | null; room_id: string | null }>(
+    const c = await first<{ building_id: string | null; part_id: string | null; floor_id: string | null; room_id: string | null }>(
       env.DB,
-      `SELECT building_id, floor_id, room_id FROM components WHERE id = ? AND org_id = ?`,
+      `SELECT building_id, part_id, floor_id, room_id FROM components WHERE id = ? AND org_id = ?`,
       input.component_id,
       orgId,
     );
     if (!c || !sees(c)) throw notFound("Komponenten");
-    if (!input.room_id && !input.floor_id && !input.building_id) loc = { ...input, ...c };
+    if (!input.room_id && !input.floor_id && !input.part_id && !input.building_id) loc = { ...input, ...c };
   }
   return resolveWritableLocation(env, orgId, loc);
 }
@@ -140,9 +146,10 @@ export async function updateTask(env: Env, orgId: string, id: string, patch: z.i
   const existing = await getTask(env, orgId, id);
   assertCanEdit(existing);
   const next: Record<string, unknown> = { ...patch, updated_at: now() };
-  const locKeys = ["property_id", "building_id", "floor_id", "room_id", "component_id"] as const;
+  const locKeys = ["property_id", "building_id", "part_id", "floor_id", "room_id", "component_id"] as const;
   if (locKeys.some((k) => k in patch)) {
     const merged = { ...existing, ...patch } as Partial<z.infer<typeof taskSchema>>;
+    if (("building_id" in patch || "property_id" in patch) && !("part_id" in patch)) merged.part_id = null;
     Object.assign(next, await locationFor(env, orgId, merged));
   }
   if (patch.status && patch.status !== existing.status) {

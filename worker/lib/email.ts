@@ -10,11 +10,15 @@ export interface SendEmailInput {
   from?: string;
   replyTo?: string;
   idempotencyKey?: string;
+  headers?: Record<string, string>;
 }
 
 export function emailConfigured(env: Env): boolean {
   return Boolean(env.RESEND_API_KEY);
 }
+
+/** RESEND_BASE_URL peker mot en mock ved lokal testing */
+const resendUrl = (env: Env, path: string) => `${env.RESEND_BASE_URL || "https://api.resend.com"}${path}`;
 
 /** Sender e-post via Resend. Kaster ved feil. */
 export async function sendEmail(env: Env, input: SendEmailInput): Promise<{ id: string }> {
@@ -24,7 +28,7 @@ export async function sendEmail(env: Env, input: SendEmailInput): Promise<{ id: 
     "Content-Type": "application/json",
   };
   if (input.idempotencyKey) headers["Idempotency-Key"] = input.idempotencyKey;
-  const res = await fetch("https://api.resend.com/emails", {
+  const res = await fetch(resendUrl(env, "/emails"), {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -34,6 +38,7 @@ export async function sendEmail(env: Env, input: SendEmailInput): Promise<{ id: 
       html: input.html,
       text: input.text,
       reply_to: input.replyTo,
+      headers: input.headers,
     }),
   });
   if (!res.ok) {
@@ -41,6 +46,35 @@ export async function sendEmail(env: Env, input: SendEmailInput): Promise<{ id: 
     throw new Error(`Resend svarte ${res.status}: ${detail.slice(0, 300)}`);
   }
   return (await res.json()) as { id: string };
+}
+
+/** Inntil 100 e-poster i ett kall. ID-ene kommer i samme rekkefølge. Kaster ved feil. */
+export async function sendEmailBatch(env: Env, emails: SendEmailInput[], idempotencyKey?: string): Promise<string[]> {
+  if (!env.RESEND_API_KEY) throw new Error("RESEND_API_KEY er ikke satt – kan ikke sende e-post");
+  if (emails.length > 100) throw new Error("Resend tar maks 100 e-poster per kall");
+  const headers: Record<string, string> = { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" };
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+  const res = await fetch(resendUrl(env, "/emails/batch"), {
+    method: "POST",
+    headers,
+    body: JSON.stringify(
+      emails.map((e) => ({
+        from: e.from || env.EMAIL_FROM,
+        to: Array.isArray(e.to) ? e.to : [e.to],
+        subject: e.subject,
+        html: e.html,
+        text: e.text,
+        reply_to: e.replyTo,
+        headers: e.headers,
+      })),
+    ),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(`Resend svarte ${res.status}: ${detail.slice(0, 300)}`);
+  }
+  const json = (await res.json()) as { data?: { id: string }[] };
+  return (json.data ?? []).map((d) => d.id);
 }
 
 /** Felles, enkel e-postlayout */
@@ -62,13 +96,14 @@ ${cta}
 }
 
 /** Invitasjon til å prøve Plank, med lenke som varer i 48 timer. */
-export function demoInviteEmail(url: string): { subject: string; html: string; text: string } {
+export function demoInviteEmail(url: string, self = false): { subject: string; html: string; text: string } {
+  const intro = self ? "Her er demoen av Plank du ba om – arbeidsflaten for forvaltning, drift og vedlikehold." : "Noen mener du bør se Plank – arbeidsflaten for forvaltning, drift og vedlikehold.";
   const body =
-    "<p>Noen mener du bør se Plank – arbeidsflaten for forvaltning, drift og vedlikehold.</p>" +
+    `<p>${intro}</p>` +
     "<p>Porteføljen ligger til venstre, dokumentene og komponentene i midten, og agentene til høyre. De leser FDV-dokumentasjonen, holder oversikten oppdatert og svarer på spørsmål om byggene. Du kan også spørre mot BIM-modellen og lage egne sider med levende data.</p>" +
     "<p>Knappen under logger deg inn. Lenken varer i <b>48 timer</b> og kan brukes én gang. Første gang du åpner den, får du en ferdig demoportefølje – eiendommer, dokumenter, oppgaver og en modell – så du kan klikke deg rundt med en gang.</p>";
   const text = [
-    "Noen mener du bør se Plank – arbeidsflaten for forvaltning, drift og vedlikehold.",
+    intro,
     "",
     "Agentene leser FDV-dokumentasjonen, holder oversikten oppdatert og svarer på spørsmål om byggene. Du kan også spørre mot BIM-modellen og lage egne sider med levende data.",
     "",
@@ -80,10 +115,10 @@ export function demoInviteEmail(url: string): { subject: string; html: string; t
   return {
     subject: "Prøv Plank – FDV med agenter som kjenner byggene",
     html: emailLayout({
-      title: "Du er invitert til å prøve Plank",
+      title: self ? "Demoen din er klar" : "Du er invitert til å prøve Plank",
       bodyHtml: body,
       cta: { label: "Åpne demoen", url },
-      footer: "Lenken er gyldig i 48 timer. Hvis du ikke kjenner avsenderen, kan du se bort fra e-posten.",
+      footer: self ? "Lenken er gyldig i 48 timer. Ba du ikke om demoen, kan du se bort fra e-posten." : "Lenken er gyldig i 48 timer. Hvis du ikke kjenner avsenderen, kan du se bort fra e-posten.",
     }),
     text,
   };
@@ -165,29 +200,39 @@ export function boligmappaReadyEmail(opts: {
   failed: number;
   empty: boolean;
   stopped: boolean;
+  /** Bygg Boligmappa viste oss. Brukes når byggene finnes, men ingen dokumenter er gitt oss. */
+  found?: number;
   quotaNote: string | null;
   url: string;
 }): { subject: string; html: string; text: string } {
   const org = escapeHtml(opts.orgName);
   const n = (v: number) => v.toLocaleString("nb-NO");
   const missed = !opts.stopped && !opts.empty && opts.documents === 0 && opts.failed > 0;
+  const waiting = !opts.stopped && !opts.empty && !missed && opts.documents === 0;
+  const found = Math.max(opts.found ?? 0, opts.buildings);
   const lines = opts.stopped
     ? [
-        `Hentingen fra Boligmappa for ${opts.orgName} stoppet fordi tjenesten ikke svarte.`,
+        `Hentingen fra Boligmappa for ${opts.orgName} stoppet fordi Boligmappa sluttet å svare. Det er ikke noe dere har gjort.`,
         "Åpne arbeidsflaten og trykk Prøv igjen. Det som allerede er inne, blir liggende.",
       ]
     : opts.empty
       ? [
-          `Vi slo opp ${opts.orgName} i Boligmappa, men fant ingen bygg på organisasjonsnummeret.`,
-          "Du kan legge inn eiendommer selv, eller prøve hentingen på nytt senere.",
+          `Vi slo opp ${opts.orgName} i Boligmappa, men Boligmappa har ingen bygg registrert på organisasjonsnummeret.`,
+          "Du kan legge inn eiendommer selv. Vi sjekker Boligmappa igjen når byggene er registrert der.",
         ]
       : missed
         ? [
-            `Vi fikk ikke hentet dokumentene fra Boligmappa for ${opts.orgName}.`,
+            `Boligmappa lot oss ikke laste ned dokumentene for ${opts.orgName}.`,
             `${n(opts.failed)} dokumenter lot seg ikke hente, og ingenting er lagt i arkivet.`,
             "Åpne arbeidsflaten og trykk Prøv igjen. Vi henter filene på nytt, og det som allerede er inne blir liggende.",
           ]
-        : [
+        : waiting
+          ? [
+              `Vi fant ${n(found)} bygg for ${opts.orgName} i Boligmappa, men Boligmappa har ikke gitt oss noen dokumenter på dem ennå.`,
+              "Vi sjekker Boligmappa automatisk hver dag og legger dokumentene inn så snart de dukker opp. Du trenger ikke gjøre noe.",
+              ...(opts.quotaNote ? [opts.quotaNote] : []),
+            ]
+          : [
             `Vi har overført ${n(opts.documents)} dokumenter fra ${n(opts.buildings)} bygg i ${opts.orgName}.`,
             opts.failed > 0
               ? `${n(opts.failed)} dokumenter lot seg ikke hente. Du kan prøve dem på nytt fra Boligmappa-siden.`
@@ -196,13 +241,23 @@ export function boligmappaReadyEmail(opts: {
             "Agenten kan lese det som er inne og hjelpe deg videre med oppsettet.",
           ];
   const subject = opts.stopped
-    ? `Hentingen fra Boligmappa stoppet for ${opts.orgName}`
+    ? `Boligmappa svarer ikke – hentingen for ${opts.orgName} stoppet`
     : opts.empty
       ? `Ingen bygg i Boligmappa for ${opts.orgName}`
       : missed
         ? `Dokumentene til ${opts.orgName} kom ikke inn fra Boligmappa`
-        : `Dokumentene til ${opts.orgName} er inne`;
-  const title = opts.stopped ? "Hentingen stoppet" : opts.empty ? "Ingen bygg i Boligmappa" : missed ? "Dokumentene kom ikke inn" : "Dokumentene er overført";
+        : waiting
+          ? `Byggene til ${opts.orgName} er inne – venter på dokumenter fra Boligmappa`
+          : `Dokumentene til ${opts.orgName} er inne`;
+  const title = opts.stopped
+    ? "Boligmappa svarer ikke"
+    : opts.empty
+      ? "Ingen bygg i Boligmappa"
+      : missed
+        ? "Dokumentene kom ikke inn"
+        : waiting
+          ? "Venter på Boligmappa"
+          : "Dokumentene er overført";
   return {
     subject,
     html: emailLayout({
@@ -292,6 +347,38 @@ export function supplierFoundEmail(opts: {
   };
 }
 
+/** Noen har meldt fra om en feil via et QR-merke */
+export function faultReportEmail(opts: {
+  brand: string;
+  orgName: string;
+  title: string;
+  text: string;
+  place: string | null;
+  reporter: string | null;
+  photos: number;
+  url: string;
+}): { subject: string; html: string; text: string } {
+  const where = opts.place ? ` på ${opts.place}` : "";
+  const who = opts.reporter ? `${opts.reporter} har` : "Noen har";
+  const lead = `${who} meldt fra om en feil${where} via QR-merket.`;
+  const photos = opts.photos ? `${opts.photos} bilde${opts.photos > 1 ? "r" : ""} ligger ved.` : "";
+  const bodyHtml =
+    `<p>${escapeHtml(lead)}</p>` +
+    `<blockquote style="margin:16px 0;padding:10px 14px;border-left:3px solid #d8d1c4;background:#f4f1ec;white-space:pre-wrap">${escapeHtml(opts.text)}</blockquote>` +
+    `<p>Det er lagt inn som avvik i ${escapeHtml(opts.orgName)}.${photos ? ` ${escapeHtml(photos)}` : ""}</p>`;
+  return {
+    subject: `Avvik meldt${where}: ${opts.title}`,
+    html: emailLayout({
+      brand: opts.brand,
+      title: "Nytt avvik fra QR-merke",
+      bodyHtml,
+      cta: { label: "Se avviket", url: opts.url },
+      footer: "Du får denne e-posten fordi du er administrator, og merket er satt opp slik at alle som skanner kan melde fra.",
+    }),
+    text: [lead, "", opts.text, "", photos, opts.url].filter(Boolean).join("\n"),
+  };
+}
+
 /** Første LAFT-innlogging for en e-postadresse som allerede har en Plank-konto */
 export function laftLinkEmail(url: string, laftLabel: string, brand = "Plank"): { subject: string; html: string; text: string } {
   return {
@@ -341,7 +428,7 @@ ${row("Omfang", scopeHtml)}
 ${row("Varighet", opts.expires ? `Til og med ${escapeHtml(opts.expires)}` : "Ingen sluttdato")}
 </table>`,
       cta: { label: `Åpne ${opts.orgName}`, url: opts.url },
-      footer: "Lenken logger deg rett inn og er gyldig i 7 dager. Senere logger du inn med denne e-postadressen.",
+      footer: "Lenken logger deg rett inn og kan brukes én gang innen 7 dager. Åpner du den igjen senere, får du tilbud om en ny lenke til denne e-postadressen.",
     }),
     text: [
       `${opts.inviter} har gitt deg tilgang til ${opts.orgName} i ${opts.brand}.`,

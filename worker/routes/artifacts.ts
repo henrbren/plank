@@ -3,11 +3,23 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { assertCanEdit, assertCanEditEntity } from "../lib/access";
 import { logActivity } from "../lib/activity";
-import { first } from "../lib/db";
 import { body, notFound } from "../lib/http";
 import { optId, optStr } from "../lib/schemas";
 import { now } from "../lib/util";
-import { createArtifact, getArtifact, getArtifactHtml, listArtifacts, listVersions, moveSidebar, saveArtifactVersion, setArtifactShare, setSidebar, shareModeOf, sidebarPages } from "../services/artifacts";
+import {
+  createArtifact,
+  getArtifact,
+  getArtifactHtml,
+  listArtifacts,
+  listVersions,
+  moveSidebar,
+  saveArtifactVersion,
+  setArtifactPlace,
+  setArtifactShare,
+  setSidebar,
+  shareModeOf,
+  sidebarPages,
+} from "../services/artifacts";
 import { ensureSupplierPage } from "../services/suppliers";
 import { SIDEBAR_ICONS } from "../../shared/types";
 
@@ -25,12 +37,27 @@ const STARTER = `<!doctype html>
   <p class="hint">Beskriv i chatten hva siden skal vise, så bygger agenten den for deg – med levende data fra Plank.</p>
 </main></body></html>`;
 
-artifacts.get("/", async (c) => c.json(await listArtifacts(c.env, c.get("orgId"), { building_id: c.req.query("building_id"), property_id: c.req.query("property_id") })));
+artifacts.get("/", async (c) => {
+  const q = c.req.query();
+  return c.json(await listArtifacts(c.env, c.get("orgId"), { building_id: q.building_id, property_id: q.property_id, part_id: q.part_id, floor_id: q.floor_id, room_id: q.room_id }));
+});
+
+const placeSchema = z.object({ type: z.enum(["property", "building", "part", "floor", "room"]), id: z.string().min(1).max(64) });
 
 artifacts.post("/", async (c) => {
   const input = await body(
     c,
-    z.object({ title: z.string().trim().min(1).max(200), description: optStr(1000), html: z.string().max(600_000).optional(), building_id: optId(), property_id: optId() }),
+    z.object({
+      title: z.string().trim().min(1).max(200),
+      description: optStr(1000),
+      html: z.string().max(600_000).optional(),
+      building_id: optId(),
+      property_id: optId(),
+      part_id: optId(),
+      floor_id: optId(),
+      room_id: optId(),
+      place_tab: z.boolean().optional(),
+    }),
   );
   const u = c.get("user");
   const a = await createArtifact(c.env, c.get("orgId"), { ...input, html: input.html || STARTER }, { userId: u.id });
@@ -97,6 +124,8 @@ artifacts.patch("/:id", async (c) => {
       description: optStr(1000).optional(),
       pinned: z.boolean().optional(),
       building_id: optId().optional(),
+      place: placeSchema.nullable().optional(),
+      place_tab: z.boolean().optional(),
       share_mode: z.enum(["off", "login", "link"]).optional(),
       share_rotate: z.boolean().optional(),
     }),
@@ -106,26 +135,19 @@ artifacts.patch("/:id", async (c) => {
   assertCanEdit(a);
   const beforeMode = shareModeOf(a.share_mode);
   const beforeToken = a.share_token;
-  if (input.building_id) {
-    const b = await first(c.env.DB, `SELECT id FROM buildings WHERE id = ? AND org_id = ?`, input.building_id, orgId);
-    if (!b) throw notFound("Bygget");
-    assertCanEdit({ building_id: input.building_id });
-  } else if (input.building_id === null) {
-    assertCanEdit({ property_id: a.property_id });
+  const beforePlace = a.place_label ?? null;
+  const place = input.place !== undefined ? input.place : input.building_id !== undefined ? (input.building_id ? { type: "building" as const, id: input.building_id } : null) : undefined;
+  if (place !== undefined || input.place_tab !== undefined) {
+    await setArtifactPlace(c.env, orgId, a.id, { place, tab: input.place_tab });
   }
   if (input.share_mode !== undefined || input.share_rotate) {
     await setArtifactShare(c.env, orgId, a.id, { mode: input.share_mode, rotate: input.share_rotate });
   }
-  await c.env.DB.prepare(
-    `UPDATE artifacts SET title = ?, description = ?, pinned = ?, building_id = ?, property_id = COALESCE((SELECT property_id FROM buildings WHERE id = ? AND org_id = ?), property_id), updated_at = ? WHERE id = ?`,
-  )
+  await c.env.DB.prepare(`UPDATE artifacts SET title = ?, description = ?, pinned = ?, updated_at = ? WHERE id = ?`)
     .bind(
       input.title ?? a.title,
       input.description !== undefined ? input.description : a.description,
       input.pinned !== undefined ? (input.pinned ? 1 : 0) : a.pinned,
-      input.building_id !== undefined ? input.building_id : a.building_id,
-      input.building_id ?? a.building_id,
-      orgId,
       now(),
       a.id,
     )
@@ -133,6 +155,10 @@ artifacts.patch("/:id", async (c) => {
   const updated = await getArtifact(c.env, orgId, a.id);
   const u = c.get("user");
   const actor = { type: "user" as const, id: u.id, name: u.name ?? u.email };
+  if (place !== undefined && (updated.place_label ?? null) !== beforePlace) {
+    const summary = updated.place_label ? `Knyttet siden «${updated.title}» til ${updated.place_label}` : `Løsnet siden «${updated.title}» fra ${beforePlace}`;
+    await logActivity(c.env, { orgId, actor, action: "artifact.placed", entityType: "artifact", entityId: a.id, summary });
+  }
   if (updated.share_mode !== beforeMode) {
     const summary =
       updated.share_mode === "off"

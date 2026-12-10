@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Env } from "../env";
 import type { DeskAct, DeskCase, DeskEditor, DeskHome, DeskLetter, DeskPlace, DeskRecord, DeskRow, DeskSaved, LeaseKind } from "../../shared/types";
+import { deskHasSample } from "../lib/deskSample";
 import { activityStatement } from "../lib/activity";
 import { assertCanEdit, currentAccess, sees } from "../lib/access";
 import { all, first, insert, update } from "../lib/db";
@@ -155,7 +156,14 @@ async function present(env: Env, orgId: string, work: DeskWork, units: UnitRow[]
 
 export async function deskHome(env: Env, orgId: string): Promise<DeskHome> {
   const b = await book(env, orgId);
-  return { today: b.today, empty: b.empty, kpis: b.kpis, rows: b.works.map(toRow), aside: placesAside(b.units, b.leases, b.works) };
+  return {
+    today: b.today,
+    empty: b.empty,
+    sample: await deskHasSample(env, orgId),
+    kpis: b.kpis,
+    rows: b.works.map(toRow),
+    aside: placesAside(b.units, b.leases, b.works),
+  };
 }
 
 export async function deskCase(env: Env, orgId: string, caseId: string): Promise<DeskCase> {

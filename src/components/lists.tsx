@@ -6,6 +6,8 @@ import { useOrg, useOrgApi } from "@/lib/app";
 import { formatBytes, formatDate } from "@/lib/format";
 import { ConditionBadge, DocKindBadge, DocStatus, DueDate, fileIcon, PriorityBadge, ServiceBadge, TaskTypeBadge } from "./domain";
 import { cn, useToast } from "./ui";
+import { documentHref } from "@/features/documents/model";
+import { usePlaceViewer } from "@/features/documents/PlaceViewer";
 
 const th = "px-3 py-2 text-left text-[11.5px] font-semibold tracking-wide text-muted uppercase whitespace-nowrap";
 const td = "px-3 py-2.5 align-middle";
@@ -140,10 +142,14 @@ export function ComponentTable({ components, showLocation = true }: { components
 
 // ─── Dokumenter ──────────────────────────────────────────────────────────────
 
-export function DocumentTable({ documents, showLocation = true }: { documents: Document[]; showLocation?: boolean }) {
+/** Med `place` åpnes dokumentet over siden i stedet for i arkivet */
+export function DocumentTable({ documents, showLocation = true, place }: { documents: Document[]; showLocation?: boolean; place?: { query: string; name: string } }) {
   const { orgId } = useOrg();
   const navigate = useNavigate();
+  const viewer = usePlaceViewer(place?.query ?? "", place?.name ?? "");
+  const inPlace = (d: Document) => Boolean(place) && d.kind !== "ifc";
   return (
+    <>
     <TableShell
       head={
         <tr>
@@ -157,16 +163,26 @@ export function DocumentTable({ documents, showLocation = true }: { documents: D
     >
       {documents.map((d) => {
         const Icon = fileIcon(d.mime, d.filename);
-        const href = d.kind === "ifc" ? `/o/${orgId}/models/${d.id}` : `/o/${orgId}/documents/${d.id}`;
+        const href = documentHref(orgId, d);
         return (
-          <tr key={d.id} className="cursor-pointer hover:bg-panel-2/50" onClick={() => navigate(href)}>
+          <tr key={d.id} className="cursor-pointer hover:bg-panel-2/50" onClick={() => (inPlace(d) ? viewer.open(d.id) : navigate(href))}>
             <td className={td}>
               <div className="flex items-center gap-2.5">
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-panel-2 text-muted">
                   <Icon className="size-4" />
                 </span>
                 <div className="min-w-0">
-                  <Link to={href} className="block truncate font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                  <Link
+                    to={href}
+                    className="block truncate font-medium hover:underline"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (inPlace(d) && !e.metaKey && !e.ctrlKey) {
+                        e.preventDefault();
+                        viewer.open(d.id);
+                      }
+                    }}
+                  >
                     {d.title}
                   </Link>
                   <div className="truncate text-[12px] text-muted">
@@ -182,12 +198,14 @@ export function DocumentTable({ documents, showLocation = true }: { documents: D
             </td>
             {showLocation && <td className={cn(td, "text-ink-2")}>{d.building_name ?? d.property_name ?? "–"}</td>}
             <td className={td}>
-              <DocStatus status={d.status} error={d.error} />
+              <DocStatus status={d.status} error={d.error} held={Boolean(d.held_at)} />
             </td>
             <td className={cn(td, "text-ink-2 whitespace-nowrap")}>{formatDate(d.created_at)}</td>
           </tr>
         );
       })}
     </TableShell>
+    {viewer.viewer}
+    </>
   );
 }

@@ -5,7 +5,9 @@ import { ArrowRight } from "lucide-react";
 import { Logo } from "@/components/domain";
 import { Button, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
+import { useMe } from "@/lib/app";
 import { formatOrgNr } from "@/lib/format";
+import { AccessRequestForm } from "./AccessRequest";
 
 /** Rolig ramme uten stegliste. Ett spørsmål om gangen. */
 export function WizardShell({ children }: { step?: number; children: ReactNode }) {
@@ -23,6 +25,8 @@ interface Lookup {
   orgNr: string;
   name: string;
   orgForm: string | null;
+  /** Har brukeren vist at hen representerer virksomheten (rolle via Vipps, e-post på kommunens domene)? */
+  proven?: boolean;
 }
 
 function digitsOf(raw: string): string {
@@ -42,7 +46,9 @@ export function StartWizard({ cancelTo }: { cancelTo: string | null }) {
   const [looking, setLooking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [requesting, setRequesting] = useState(false);
   const looked = useRef<string | null>(null);
+  const me = useMe();
 
   const lookup = async (next: string) => {
     if (next.length !== 9) return;
@@ -66,9 +72,46 @@ export function StartWizard({ cancelTo }: { cancelTo: string | null }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [digits]);
 
+  /** Uten bekreftet rolle: start med en tom organisasjon og legg inn byggene selv */
+  const startEmpty = async () => {
+    if (!company) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const org = await api<{ id: string }>("/me/orgs", { body: { name: company.name } });
+      await qc.invalidateQueries({ queryKey: ["me"] });
+      navigate(`/o/${org.id}?welcome=1`, { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Noe gikk galt");
+      setBusy(false);
+    }
+  };
+
+  if (requesting && company) {
+    return (
+      <WizardShell step={0}>
+        <h1 className="text-[34px] leading-[1.15] font-semibold tracking-tight">Be om tilgang</h1>
+        <p className="mt-2 mb-7 text-[14px] leading-relaxed text-ink-2">
+          Vi går gjennom forespørselen. Når den er godkjent, får du en e-post, og byggene og dokumentene hentes inn.
+        </p>
+        <AccessRequestForm
+          user={me.data?.user}
+          initialOrgNr={company.orgNr}
+          onDone={async () => {
+            await qc.invalidateQueries({ queryKey: ["signup"] });
+            navigate("/venter", { replace: true });
+          }}
+        />
+        <Button variant="ghost" className="mt-4 -ml-3" onClick={() => setRequesting(false)}>
+          Tilbake
+        </Button>
+      </WizardShell>
+    );
+  }
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!company || digits.length !== 9) return;
+    if (!company || digits.length !== 9 || !company.proven) return;
     setBusy(true);
     setError(null);
     try {
@@ -120,15 +163,33 @@ export function StartWizard({ cancelTo }: { cancelTo: string | null }) {
             <div className="mt-0.5 text-[13px] text-muted">
               {company.orgForm || "Organisasjon"} · {formatOrgNr(company.orgNr)}
             </div>
+            {!company.proven && (
+              <p className="mt-2 text-[13px] leading-relaxed text-ink-2">
+                Byggene og dokumentene til en virksomhet hentes bare for noen som representerer den. Vi fant ikke en rolle for deg i Brønnøysundregistrene. Be om
+                tilgang, så går vi gjennom det, eller start uten og legg inn byggene selv.
+              </p>
+            )}
           </div>
         )}
 
         {error && <p className="mt-3 text-[13.5px] text-bad">{error}</p>}
 
-        <Button type="submit" variant="primary" size="lg" className="mt-6 w-full" loading={busy} disabled={!company || looking}>
-          Hent byggene
-          <ArrowRight className="size-4" />
-        </Button>
+        {company && !company.proven ? (
+          <>
+            <Button type="button" variant="primary" size="lg" className="mt-6 w-full" onClick={() => setRequesting(true)}>
+              Be om tilgang
+              <ArrowRight className="size-4" />
+            </Button>
+            <Button type="button" variant="secondary" size="lg" className="mt-3 w-full" loading={busy} onClick={() => void startEmpty()}>
+              Start uten å hente bygg
+            </Button>
+          </>
+        ) : (
+          <Button type="submit" variant="primary" size="lg" className="mt-6 w-full" loading={busy} disabled={!company || looking}>
+            Hent byggene
+            <ArrowRight className="size-4" />
+          </Button>
+        )}
         {cancelTo && (
           <button type="button" className="mt-4 w-full text-[13.5px] text-muted hover:text-ink" onClick={() => navigate(cancelTo)}>
             Avbryt

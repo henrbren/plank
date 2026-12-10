@@ -1,5 +1,4 @@
 import type { Env } from "../env";
-import type { BrregCompany } from "./brreg";
 import { fetchRetry } from "./retry";
 
 const DEFAULT_MS = "https://boligmappa-ms.laft.io";
@@ -89,6 +88,28 @@ export async function fetchWebhookDocuments(
   return { documents: json.documents ?? [], nextCursor: json.nextCursor ?? null };
 }
 
+export interface MsLegacyCustomer {
+  orgNr: string;
+  buildings: { boligmappaNumber: string | null; laftBuildingId: number | string | null; buildingNumber: string | null }[];
+  documents: number;
+  contactEmail: string | null;
+  contactName: string | null;
+}
+
+/** Kundene på en LAFT-instans (standard lite.laft.io), slik boligmappa-ms kjenner dem fra koblede bygg */
+export async function fetchLegacyCustomers(env: Env, host = "lite.laft.io"): Promise<MsLegacyCustomer[]> {
+  if (!env.BOLIGMAPPA_MS_KEY) throw new Error("BOLIGMAPPA_MS_KEY er ikke satt");
+  const res = await fetchRetry(
+    `${msBase(env)}/plank/legacy-customers`,
+    { method: "POST", headers: msHeaders(env), body: JSON.stringify({ host }) },
+    { label: "boligmappa-ms", timeoutMs: 25_000, budgetMs: 40_000, tries: 2 },
+  );
+  if (res.status === 404) throw new Error("boligmappa-ms mangler /plank/legacy-customers. Er den nye versjonen deployet?");
+  if (!res.ok) throw new Error(`boligmappa-ms svarte ${res.status}`);
+  const json = (await res.json()) as { customers?: MsLegacyCustomer[] };
+  return json.customers ?? [];
+}
+
 /** Status i boligmappa-ms. null betyr at forespørselen ikke finnes der. */
 export async function fetchAccessDecision(env: Env, plankId: string): Promise<MsAccessDecision | null> {
   if (!env.BOLIGMAPPA_MS_KEY) throw new Error("BOLIGMAPPA_MS_KEY er ikke satt");
@@ -102,22 +123,36 @@ export async function fetchAccessDecision(env: Env, plankId: string): Promise<Ms
   return (await res.json()) as MsAccessDecision;
 }
 
+export interface MsGrantedBuilding {
+  buildingNumber: string | null;
+  ownerOrgNr: string | null;
+  boligmappaNumber: string | null;
+  resolved: boolean;
+  /** custom-grant (sameier lagt inn manuelt eller av Boligmappa), director, alternative-director, owned */
+  sources: string[];
+}
+
 /**
- * Bygg Boligmappa har gitt virksomheten tilgang til, uten at personen står i Brønnøysund.
- * null betyr at vi ikke fikk svar. Det er ikke det samme som at virksomheten mangler tilgang.
+ * Byggene org.nr har tilgang til i boligmappa-ms: tilgangslistene fra Boligmappa, manuelle sameie-tildelinger
+ * og byggene Boligmappa viser under org.nr. null betyr at vi ikke fikk svar.
  */
-export async function grantedBuildingCount(env: Env, orgNr: string): Promise<number | null> {
-  const base = msBase(env);
+export async function fetchGrantedBuildings(env: Env, orgNr: string): Promise<MsGrantedBuilding[] | null> {
   try {
     const res = await fetchRetry(
-      `${base}/granted-buildings`,
+      `${msBase(env)}/granted-buildings`,
       { method: "POST", headers: msHeaders(env), body: JSON.stringify({ orgNr }) },
       { label: "Boligmappa", timeoutMs: 25_000, budgetMs: 40_000 },
     );
-    if (res.status === 404) return 0;
+    if (res.status === 404) return [];
     if (!res.ok) return null;
-    const json = (await res.json()) as { buildings?: { resolved?: boolean }[] };
-    return (json.buildings ?? []).filter((b) => b?.resolved).length;
+    const json = (await res.json()) as { buildings?: Partial<MsGrantedBuilding>[] };
+    return (json.buildings ?? []).map((b) => ({
+      buildingNumber: b.buildingNumber != null ? String(b.buildingNumber) : null,
+      ownerOrgNr: b.ownerOrgNr != null ? String(b.ownerOrgNr) : null,
+      boligmappaNumber: b.boligmappaNumber != null ? String(b.boligmappaNumber).trim() || null : null,
+      resolved: Boolean(b.resolved),
+      sources: Array.isArray(b.sources) ? b.sources.map(String) : [],
+    }));
   } catch (err) {
     console.warn("Fikk ikke sjekket tilgang i boligmappa-ms", orgNr, err);
     return null;
@@ -125,65 +160,10 @@ export async function grantedBuildingCount(env: Env, orgNr: string): Promise<num
 }
 
 /**
- * Legger kommunen inn som lead i boligmappa-ms-admin.
- * Godkjenning og overføring til kommune.laft.io skjer der, ikke her.
+ * Bygg Boligmappa har gitt virksomheten tilgang til, uten at personen står i Brønnøysund.
+ * null betyr at vi ikke fikk svar. Det er ikke det samme som at virksomheten mangler tilgang.
  */
-export async function enqueueKommune(
-  env: Env,
-  company: BrregCompany,
-  contact: { email: string; name: string | null },
-  consent: string | null = null,
-): Promise<boolean> {
-  const base = msBase(env);
-  const headers = msHeaders(env);
-  const note = [
-    `Kommune ba om tilgang via ${contact.name || contact.email}.`,
-    `Organisasjonsform: ${company.orgForm ?? company.orgFormKode ?? "kommune"}.`,
-    consent ? `Uten Vipps, med samtykke: «${consent}»` : null,
-    "Må godkjennes i admin før overføring til kommune.laft.io.",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
-  try {
-    const existing = await fetch(`${base}/leads/${company.orgNr}`, { headers, signal: AbortSignal.timeout(12_000) })
-      .then((r) => (r.ok ? (r.json() as Promise<{ lead?: { status?: string | null; notes?: string | null } | null }>) : null))
-      .catch(() => null);
-    const lead = existing?.lead ?? null;
-    const keepStatus = Boolean(lead?.status && lead.status !== "new");
-
-    const put = await fetch(`${base}/leads/${company.orgNr}`, {
-      method: "PUT",
-      headers,
-      body: JSON.stringify({
-        status: keepStatus ? "" : "new",
-        contact_name: contact.name,
-        contact_email: contact.email,
-        notes: lead?.notes || note,
-      }),
-      signal: AbortSignal.timeout(12_000),
-    });
-
-    await fetch(`${base}/leads/enrich`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ orgNrs: [company.orgNr] }),
-      signal: AbortSignal.timeout(12_000),
-    }).catch(() => undefined);
-
-    await fetch(`${base}/leads/${company.orgNr}/activity`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        type: "note",
-        description: `${contact.name || contact.email} ba om tilgang. Godkjenn i admin før overføring til kommune.laft.io.`,
-      }),
-      signal: AbortSignal.timeout(12_000),
-    }).catch(() => undefined);
-
-    return put.ok || put.status === 409;
-  } catch (err) {
-    console.error("Kunne ikke legge kommunen i boligmappa-ms-køen", err);
-    return false;
-  }
+export async function grantedBuildingCount(env: Env, orgNr: string): Promise<number | null> {
+  const buildings = await fetchGrantedBuildings(env, orgNr);
+  return buildings ? buildings.filter((b) => b.resolved).length : null;
 }

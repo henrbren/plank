@@ -15,6 +15,7 @@ components.get("/", async (c) => {
     await listComponents(c.env, c.get("orgId"), {
       property_id: q.property_id,
       building_id: q.building_id,
+      part_id: q.part_id,
       floor_id: q.floor_id,
       room_id: q.room_id,
       ns3451: q.ns3451,

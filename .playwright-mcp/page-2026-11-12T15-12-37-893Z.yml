@@ -1,0 +1,103 @@
+- generic [ref=e6]:
+  - complementary [ref=e7]:
+    - generic [ref=e8]:
+      - button "Test Plank" [ref=e12]:
+        - generic [ref=e19]:
+          - generic [ref=e20]: Test
+          - generic [ref=e21]: Plank
+      - button "Søk … ⌘K" [ref=e26]:
+        - generic [ref=e30]: Søk …
+        - generic [ref=e31]: ⌘K
+      - navigation [ref=e32]:
+        - link "Oversikt" [ref=e33] [cursor=pointer]:
+          - /url: /o/org_localtest
+        - link "Utleie" [active] [ref=e39] [cursor=pointer]:
+          - /url: /o/org_localtest/pult
+        - link "Kart" [ref=e45] [cursor=pointer]:
+          - /url: /o/org_localtest/kart
+        - link "Oppgaver" [ref=e50] [cursor=pointer]:
+          - /url: /o/org_localtest/tasks
+        - link "Dokumenter" [ref=e56] [cursor=pointer]:
+          - /url: /o/org_localtest/documents
+        - link "Komponenter" [ref=e62] [cursor=pointer]:
+          - /url: /o/org_localtest/components
+        - link "Sider" [ref=e67] [cursor=pointer]:
+          - /url: /o/org_localtest/artifacts
+        - generic [ref=e75]:
+          - generic [ref=e76]: Mine sider
+          - generic [ref=e77]:
+            - link "Eiendomspuls – tilstand, oppgaver og dokumentasjon" [ref=e78] [cursor=pointer]:
+              - /url: /o/org_localtest/artifacts/art_0mv17y53dob3xyaplek
+            - link "Leverandører" [ref=e86] [cursor=pointer]:
+              - /url: /o/org_localtest/artifacts/art_0mw4yuvtcloa0ijjfte
+      - generic [ref=e94]:
+        - generic [ref=e95]: Portefølje
+        - button "Legg til" [ref=e99]
+      - generic [ref=e101]:
+        - generic [ref=e102]:
+          - generic [ref=e103]:
+            - button "Skjul" [ref=e104]
+            - link "Elvebakken borettslag (demo)" [ref=e107] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y526q8hzz4oabu
+          - generic [ref=e114]:
+            - button "Vis" [ref=e115]
+            - link "Blokk 1" [ref=e118] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y5266xh2e21l0p
+        - generic [ref=e125]:
+          - generic [ref=e126]:
+            - button "Skjul" [ref=e127]
+            - link "Sagbruket kontorpark (demo)" [ref=e130] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y525si45dvzten
+          - generic [ref=e137]:
+            - button "Vis" [ref=e138]
+            - link "Hovedbygg" [ref=e141] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525l7h3i1tkhe
+          - generic [ref=e149]:
+            - button "Vis" [ref=e150]
+            - link "Lagerhall" [ref=e153] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525xfez0xmsi5
+      - button "AI-bruk 0 %" [ref=e162]:
+        - generic [ref=e163]: AI-bruk
+        - generic [ref=e164]: 0 %
+      - button "H Henrik" [ref=e168]:
+        - generic [ref=e169]: H
+        - generic [ref=e170]: Henrik
+  - main [ref=e171]:
+    - generic [ref=e172]:
+      - generic [ref=e174]:
+        - generic [ref=e175]:
+          - generic [ref=e176]: 3 komponenter har service på overtid
+          - generic [ref=e177]: Se hva som bør gjøres først.
+        - link "Se service" [ref=e178] [cursor=pointer]:
+          - /url: /o/org_localtest/components?forfalt=1
+      - generic [ref=e467]:
+        - generic [ref=e469]:
+          - generic [ref=e471]:
+            - heading "Hei, Henrik" [level=1] [ref=e472]
+            - generic [ref=e473]: Bolig og næring i samme kø. Sortert på frist, så på beløp.
+          - button "Legg til" [ref=e475]
+        - generic [ref=e477]:
+          - generic [ref=e482]: Ingen leieforhold ennå
+          - generic [ref=e483]: Last inn et eksempel med boliger og næringslokaler. Køen, tallene og neste handling kommer med.
+          - button "Vis utleieeksempel" [ref=e485]
+  - complementary [ref=e415]:
+    - generic [ref=e416]:
+      - button "Hjelp" [ref=e419]:
+        - generic "Gnisten" [ref=e420]
+      - button "Historikk" [ref=e431]
+      - button "Ny samtale" [ref=e436]
+      - button "Lukk panel (⌘J)" [ref=e438]
+    - generic [ref=e443]:
+      - generic [ref=e444]:
+        - generic "Gnisten" [ref=e445]
+        - generic [ref=e453]: Hjelp
+        - generic [ref=e454]: Forklarer hvordan Plank brukes, og holder hjelpesenteret oppdatert med skjermbilder.
+      - generic [ref=e455]:
+        - button "Hvordan laster jeg opp FDV-dokumentasjon?" [ref=e456]
+        - button "Hvordan registrerer jeg et avvik?" [ref=e457]
+        - button "Hvor ser jeg service som forfaller?" [ref=e458]
+    - generic [ref=e460]:
+      - textbox "Spør Hjelp …" [ref=e461]
+      - generic [ref=e462]:
+        - generic [ref=e463]: Enter sender · Shift+Enter ny linje
+        - button "Send" [disabled] [ref=e464]

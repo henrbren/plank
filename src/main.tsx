@@ -24,6 +24,7 @@ window.setTimeout(clearChunkReload, 8000);
 
 // Ved utløpt sesjon: send brukeren til innlogging
 window.addEventListener("plank:unauthorized", () => {
+  if (location.pathname === "/" || location.pathname === "/om") return;
   if (!location.pathname.startsWith("/login") && !location.pathname.startsWith("/auth") && !location.pathname.startsWith("/venter") && !location.pathname.startsWith("/onboarding")) {
     location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
   }

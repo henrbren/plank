@@ -1,5 +1,8 @@
-/** Deler som kan slås på per organisasjon. Leie skjuler FDV. Plank skjuler utleie. */
-export const ORG_MODULES = ["drift", "kart", "dokumenter", "komponenter", "sider", "utleie"] as const;
+/**
+ * Deler som kan slås på per organisasjon. Leie skjuler FDV. Plank skjuler utleie.
+ * Seksjoner gjelder alle produkter: byggene viser seksjoner og enheter først når de er slått på eller finnes.
+ */
+export const ORG_MODULES = ["drift", "kart", "dokumenter", "komponenter", "sider", "utleie", "seksjoner"] as const;
 
 export type OrgModule = (typeof ORG_MODULES)[number];
 
@@ -10,6 +13,7 @@ export const ORG_MODULE_LABEL: Record<OrgModule, string> = {
   komponenter: "Komponenter",
   sider: "Sider",
   utleie: "Utleie",
+  seksjoner: "Seksjoner og enheter",
 };
 
 export function isOrgModule(value: string): value is OrgModule {

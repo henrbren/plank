@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { Activity, Bot, FileText, LayoutDashboard, Map, Plus, Sparkles, SquareCheck, Upload, Wrench } from "lucide-react";
+import { Activity, Bot, FileText, LayoutDashboard, Plus, Sparkles, SquareCheck, Upload, Wrench } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ActivityItem, Agent, Artifact, OrgOverview, SinceLast } from "@shared/types";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
@@ -10,26 +10,11 @@ import { Button, Card, CardHeader, cn, ErrorState, Loading, PageHeader, Stat, us
 import { UploadModal } from "@/components/forms";
 import { TransferNotice } from "@/features/onboarding/Funnel";
 import { Journey, useNextAction } from "@/features/onboarding/NextStep";
-
-const AI_PAGES: { title: string; text: string; prompt?: string; suppliers?: boolean }[] = [
-  {
-    title: "Leverandører",
-    text: "Firma i dokumentene, med tabell og 3D",
-    suppliers: true,
-  },
-  {
-    title: "Service og oppgaver",
-    text: "Forfall og åpne oppgaver per bygg",
-    prompt:
-      "Lag en side (artifact) som viser service som forfaller og åpne oppgaver, gruppert per bygg. Hent components.list og tasks.list. Ikke finn på frister. Følg stilen under «Sider». Legg siden i sidemenyen.",
-  },
-  {
-    title: "Tilstand",
-    text: "Komponenter fordelt på tilstandsgrad",
-    prompt:
-      "Lag en side (artifact) som viser komponentenes tilstandsgrad (condition: TG0, TG1, TG2, TG3, TGIU). Hent components.list og grupper per bygg. Ikke finn på grader. Følg stilen under «Sider». Legg siden i sidemenyen.",
-  },
-];
+import { Reveal } from "@/features/showcase/Reveal";
+import { Studio } from "@/features/showcase/Studio";
+import { useShowcase } from "@/features/showcase/useShowcase";
+import { documentHref } from "@/features/documents/model";
+import { JoinRequests } from "@/features/access/DomainAccess";
 
 export function HomePage() {
   const { orgId, org, me, isAdmin, canEdit, limited } = useOrg();
@@ -37,13 +22,13 @@ export function HomePage() {
   const overview = useOrgQuery<OrgOverview & { today: string }>("/overview");
   const agents = useOrgQuery<Agent[]>("/agents");
   const artifacts = useOrgQuery<Artifact[]>("/artifacts");
+  const showcase = useShowcase();
   const panel = useAgentPanel();
   const call = useOrgApi();
   const toast = useToast();
   const navigate = useNavigate();
   const [seeding, setSeeding] = useState(false);
   const [upload, setUpload] = useState(false);
-  const [makingSuppliers, setMakingSuppliers] = useState(false);
   const { step } = useNextAction();
 
   if (overview.isLoading) return <Loading />;
@@ -68,19 +53,6 @@ export function HomePage() {
     }
   };
 
-  const makeSuppliers = async () => {
-    if (makingSuppliers) return;
-    setMakingSuppliers(true);
-    try {
-      const a = await call<Artifact>("/artifacts/suppliers", { method: "POST" });
-      navigate(`/o/${orgId}/artifacts/${a.id}`);
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Kunne ikke lage siden", "bad");
-    } finally {
-      setMakingSuppliers(false);
-    }
-  };
-
   const empty = o.counts.properties === 0;
   const showTasks = o.counts.tasks > 0;
   const showComponents = o.counts.components > 0;
@@ -88,9 +60,12 @@ export function HomePage() {
   const showRecent = o.recent_documents.length > 0;
   const showLeft = showTasks || showComponents || showRecent;
   const pinned = (artifacts.data ?? []).filter((a) => a.pinned).slice(0, 4);
-  const builder = agents.data?.find((a) => a.template === "sidebygger")?.id ?? agents.data?.find((a) => a.template === "fdv-assistent")?.id;
   const overdue = o.service_due.filter((c) => c.next_service_at && c.next_service_at < o.today).length;
   const starting = Boolean(step && step.funnel != null && step.kind !== "pay");
+  const sc = showcase.data;
+  // Prøvekunder ser hva agentene fant i stedet for et tomt «spør agenten». Det er der de bestemmer seg.
+  const revealing = Boolean(sc?.trial && sc.findings.read > 0 && (!step || step.kind === "ask" || step.kind === "pay" || step.kind === "service"));
+  const studio = Boolean(sc && canEdit && !limited && !empty && (!starting || revealing));
 
   return (
     <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
@@ -116,9 +91,13 @@ export function HomePage() {
 
       <TransferNotice />
 
-      <Journey onDemo={isAdmin ? seed : undefined} seeding={seeding} />
+      {isAdmin && <JoinRequests />}
 
-      {starting && !empty && (
+      {revealing && sc ? <Reveal data={sc} /> : <Journey onDemo={isAdmin ? seed : undefined} seeding={seeding} />}
+
+      {studio && sc && <Studio data={sc} />}
+
+      {starting && !empty && !revealing && (
         <p className="text-[14px] text-muted">
           {o.counts.buildings === 1 ? "1 bygg" : `${o.counts.buildings} bygg`} og {o.counts.documents === 1 ? "1 dokument" : `${o.counts.documents} dokumenter`} er inne.
         </p>
@@ -128,40 +107,11 @@ export function HomePage() {
 
       {empty || starting ? null : (
         <div className={cn("mb-6 grid grid-cols-2 gap-3", statCount === 3 && "@2xl:grid-cols-3", statCount >= 4 && "@2xl:grid-cols-4")}>
-          <Stat label="Bygg" value={o.counts.buildings} hint={`${o.counts.properties} eiendommer`} />
+          <Stat label="Bygg" value={o.counts.buildings} hint={o.counts.properties === 1 ? "1 eiendom" : `${o.counts.properties} eiendommer`} />
           {showTasks && <Stat label="Åpne oppgaver" value={o.counts.open_tasks} to={`${base}/tasks`} />}
           {showComponents && <Stat label="Service på overtid" value={overdue} tone={overdue > 0 ? "bad" : undefined} hint={`${o.service_due.length} innen 60 dager`} to={`${base}/components`} />}
           <Stat label="Dokumenter" value={o.counts.documents} hint={showComponents ? `${o.counts.components} komponenter` : undefined} to={`${base}/documents`} />
         </div>
-      )}
-
-      {!empty && !starting && (
-        <Card className="mb-6">
-          <CardHeader
-            title="Lag med AI"
-            icon={<Sparkles className="size-4" />}
-            action={
-              <Link to={`${base}/kart`} className="inline-flex items-center gap-1.5 text-[12.5px] text-muted hover:text-ink">
-                <Map className="size-3.5" />
-                Kart over eiendommene
-              </Link>
-            }
-          />
-          <div className="grid gap-2 @xl:grid-cols-3">
-            {AI_PAGES.map((page) => (
-              <button
-                key={page.title}
-                type="button"
-                disabled={page.suppliers && makingSuppliers}
-                onClick={() => (page.suppliers ? void makeSuppliers() : page.prompt && panel.ask(page.prompt, { agentId: builder, newConversation: true }))}
-                className="rounded-lg border border-line bg-bg px-3 py-2.5 text-left hover:bg-panel-2 disabled:opacity-60"
-              >
-                <span className="block text-[13.5px] font-medium">{page.title}</span>
-                <span className="mt-0.5 block text-[12px] text-muted">{page.suppliers && makingSuppliers ? "Lager siden …" : page.text}</span>
-              </button>
-            ))}
-          </div>
-        </Card>
       )}
 
       {!empty && !starting && <div className={cn("grid grid-cols-[minmax(0,1fr)] gap-5", showLeft && "@4xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]")}>
@@ -245,7 +195,7 @@ export function HomePage() {
               <ul className="-mx-2">
                 {o.recent_documents.map((d) => (
                   <li key={d.id}>
-                    <Link to={d.kind === "ifc" ? `${base}/models/${d.id}` : `${base}/documents/${d.id}`} className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-panel-2">
+                    <Link to={documentHref(orgId, d)} className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-panel-2">
                       <FileText className="size-4 shrink-0 text-muted" />
                       <span className="min-w-0 flex-1 truncate text-[13.5px]">{d.title}</span>
                       <span className="shrink-0 text-[12px] text-muted">{timeAgo(d.created_at)}</span>

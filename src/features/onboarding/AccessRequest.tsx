@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, Mail } from "lucide-react";
+import { ArrowRight, BadgeCheck, Mail } from "lucide-react";
 import { Button, Checkbox, Field, Input, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import { formatOrgNr } from "@/lib/format";
 import { useBrand } from "@/lib/brand";
+import { startVippsLogin } from "@/lib/vipps";
 import { accessConsentText } from "@shared/access";
 import { BmNotifyChoice } from "./BmNotify";
+
+/** Organisasjonsnummeret onboardingen fortsetter med etter Vipps */
+export const ORGNR_KEY = "plank-orgnr";
 
 interface Company {
   orgNr: string;
@@ -43,7 +47,36 @@ export function AccessRequestForm({
   const [notifyDocs, setNotifyDocs] = useState(initialNotify);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [role, setRole] = useState<string | null>(null);
+  const [vipps, setVipps] = useState<{ busy: boolean; error?: string }>({ busy: false });
   const looked = useRef<string | null>(null);
+
+  useEffect(() => {
+    setRole(null);
+    const trimmed = name.trim();
+    if (!company || company.municipal || trimmed.length < 5 || !trimmed.includes(" ")) return;
+    let cancelled = false;
+    const t = setTimeout(() => {
+      api<{ role: string | null }>("/auth/role-check", { body: { orgNr: company.orgNr, name: trimmed } })
+        .then((res) => !cancelled && setRole(res.role))
+        .catch(() => {});
+    }, 600);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [company, name]);
+
+  const continueWithVipps = () => {
+    if (!company) return;
+    setVipps({ busy: true });
+    try {
+      sessionStorage.setItem(ORGNR_KEY, company.orgNr);
+    } catch {
+      /* ignorer */
+    }
+    startVippsLogin("/onboarding").catch((err) => setVipps({ busy: false, error: err instanceof Error ? err.message : "Vipps er ikke tilgjengelig" }));
+  };
 
   const lookup = async (raw: string) => {
     const digits = raw.replace(/\D/g, "");
@@ -116,6 +149,21 @@ export function AccessRequestForm({
       <Field label="Fullt navn">
         <Input required autoComplete="name" placeholder="Kari Nordmann" value={name} onChange={(e) => setName(e.target.value)} />
       </Field>
+      {role && company && (
+        <div className="rounded-xl border border-accent/40 bg-accent-soft px-3.5 py-3 text-[13.5px]">
+          <div className="flex items-start gap-2">
+            <BadgeCheck className="mt-0.5 size-4 shrink-0 text-accent" />
+            <p className="leading-relaxed">
+              <b>{name.trim()}</b> står som {role.toLowerCase()} i {company.name}. Bekreft med Vipps, så får du tilgang med en gang, uten å vente på LAFT.
+            </p>
+          </div>
+          <Button type="button" size="lg" className="mt-3 w-full !bg-[#FF5B24] !text-white hover:!bg-[#e04e1c]" loading={vipps.busy} onClick={continueWithVipps}>
+            Bekreft med Vipps
+          </Button>
+          {vipps.error && <p className="mt-2 text-center text-[13px] text-bad">{vipps.error}</p>}
+          <p className="mt-2 text-center text-[12px] text-muted">Uten Vipps kan du fortsatt sende forespørselen under.</p>
+        </div>
+      )}
       <Field label="E-post" hint={user ? "Fra kontoen du er logget inn med." : "Hit sender vi lenken når tilgangen er godkjent."}>
         <Input
           type="email"
@@ -159,16 +207,8 @@ export function AccessRequestSent({ result, onBack }: { result: AccessRequestRes
       </div>
       <h1 className="text-[22px] font-semibold tracking-tight">Forespørselen er sendt</h1>
       <p className="mt-2 text-[14px] leading-relaxed text-ink-2">
-        {result.kind === "kommune" ? (
-          <>
-            LAFT går gjennom forespørselen for <b>{result.orgName}</b> og tar kontakt på <b>{result.email}</b> om overføringen til kommuneløsningen.
-          </>
-        ) : (
-          <>
-            LAFT går gjennom forespørselen for <b>{result.orgName}</b>. Når den er godkjent, får du en e-post til <b>{result.email}</b> med lenke rett inn i{" "}
-            {brand.name}. Byggene og dokumentene fra Boligmappa hentes automatisk.
-          </>
-        )}
+        {result.kind === "kommune" ? "Vi" : "LAFT"} går gjennom forespørselen for <b>{result.orgName}</b>. Når den er godkjent, får du en e-post til{" "}
+        <b>{result.email}</b> med lenke rett inn i {brand.name}. Byggene og dokumentene fra Boligmappa hentes automatisk.
       </p>
       {onBack && (
         <Button variant="ghost" className="mt-6 -ml-3" onClick={onBack}>

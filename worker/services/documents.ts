@@ -2,11 +2,12 @@ import { z } from "zod";
 import type { Env } from "../env";
 import { all, first, update } from "../lib/db";
 import { notFound } from "../lib/http";
-import { ensurePreviewMime, ftsQuery, reindexTitle, stripConverterMetadata } from "../lib/documents";
+import { aiStateOf, claimDocumentExtract, ensurePreviewMime, ftsQuery, processDocument, reindexTitle, stripConverterMetadata } from "../lib/documents";
 import { parseStoredExtract } from "../lib/extract";
+import { sleep } from "../lib/retry";
 import { optId, optStr } from "../lib/schemas";
 import { now } from "../lib/util";
-import { DOCUMENT_KINDS, type Document, type DocumentBrief, type DocumentPlace, type SearchHit } from "../../shared/types";
+import { DOCUMENT_KINDS, type Document, type DocumentBrief, type DocumentPlace, type DocumentRow, type SearchHit } from "../../shared/types";
 import { assertCanEdit, scopeSql, sees } from "../lib/access";
 import { resolveWritableLocation } from "./portfolio";
 
@@ -17,6 +18,7 @@ export const documentPatchSchema = z.object({
   summary: optStr(4000).optional(),
   property_id: optId().optional(),
   building_id: optId().optional(),
+  part_id: optId().optional(),
   floor_id: optId().optional(),
   room_id: optId().optional(),
   component_id: optId().optional(),
@@ -25,17 +27,28 @@ export const documentPatchSchema = z.object({
 export interface DocumentFilter {
   property_id?: string | null;
   building_id?: string | null;
+  part_id?: string | null;
   floor_id?: string | null;
   room_id?: string | null;
   component_id?: string | null;
+  task_id?: string | null;
   kind?: string | null;
   q?: string | null;
   /** Bare dokumenter som ikke ligger på en eiendom eller et bygg */
   unplaced?: boolean;
   /** Med building_id: ta også med dokumenter på samme eiendom som ikke er lagt på et bygg */
   includeProperty?: boolean;
+  /** Bare dokumenter i denne mappen */
+  tag_id?: string | null;
+  /** todo: bare dokumenter AI ikke har lest */
+  ai?: "todo" | null;
   limit?: number;
 }
+
+/** SQL-ledd: dokumentet ligger i mappen (ikke tatt ut igjen) */
+export const IN_TAG_SQL = `d.id IN (SELECT document_id FROM document_tag_links WHERE tag_id = ? AND org_id = ? AND source != 'removed')`;
+/** Kolonne med mappe-ID-ene, kommaseparert */
+const TAG_IDS_SQL = `(SELECT group_concat(l.tag_id) FROM document_tag_links l WHERE l.document_id = d.id AND l.source != 'removed') AS tag_ids`;
 
 function documentFilter(orgId: string, f: DocumentFilter, max = 1000): { where: string; params: unknown[]; limit: number } {
   const where = ["d.org_id = ?"];
@@ -48,10 +61,14 @@ function documentFilter(orgId: string, f: DocumentFilter, max = 1000): { where: 
       params.push(f.building_id, f.building_id, orgId);
     } else if (f.building_id) where.push("d.building_id = ?"), params.push(f.building_id);
   }
+  if (f.part_id) where.push("d.part_id = ?"), params.push(f.part_id);
   if (f.floor_id) where.push("d.floor_id = ?"), params.push(f.floor_id);
   if (f.room_id) where.push("d.room_id = ?"), params.push(f.room_id);
   if (f.component_id) where.push("d.component_id = ?"), params.push(f.component_id);
+  if (f.task_id) where.push("d.task_id = ?"), params.push(f.task_id);
   if (f.kind) where.push("d.kind = ?"), params.push(f.kind);
+  if (f.tag_id) where.push(IN_TAG_SQL), params.push(f.tag_id, orgId);
+  if (f.ai === "todo") where.push("d.analyzed_at IS NULL AND d.extracted IS NULL AND d.summary IS NULL AND d.held_at IS NULL AND d.kind != 'ifc'");
   if (f.q) where.push("(d.title LIKE ? OR d.filename LIKE ? OR d.extracted LIKE ?)"), params.push(`%${f.q}%`, `%${f.q}%`, `%${f.q}%`);
   const scope = scopeSql({ building: "d.building_id", property: "d.property_id" });
   where.push(scope.sql), params.push(...scope.params);
@@ -60,15 +77,46 @@ function documentFilter(orgId: string, f: DocumentFilter, max = 1000): { where: 
   return { where: where.join(" AND "), params, limit };
 }
 
-const SELECT = `SELECT d.*, b.name AS building_name, p.name AS property_name
+const SELECT = `SELECT d.*, b.name AS building_name, p.name AS property_name, sp.name AS supplier_name, ${TAG_IDS_SQL}
   FROM documents d
   LEFT JOIN buildings b ON b.id = d.building_id
-  LEFT JOIN properties p ON p.id = d.property_id`;
+  LEFT JOIN properties p ON p.id = d.property_id
+  LEFT JOIN suppliers sp ON sp.id = d.supplier_id`;
 
 export async function listDocuments(env: Env, orgId: string, f: DocumentFilter = {}): Promise<Document[]> {
   const { where, params, limit } = documentFilter(orgId, f);
-  const rows = await all<Document & { extracted: string | null }>(env.DB, `${SELECT} WHERE ${where} ORDER BY d.created_at DESC LIMIT ${limit}`, ...params);
+  const rows = await all<StoredDocument>(env.DB, `${SELECT} WHERE ${where} ORDER BY d.created_at DESC LIMIT ${limit}`, ...params);
   return rows.map(presentDocument);
+}
+
+/** Uttrekksfelt hentes med json_extract. Ugyldig JSON gir null i stedet for feil. */
+const x = (field: string) => `CASE WHEN json_valid(d.extracted) THEN json_extract(d.extracted, '$.${field}') END AS ${field}`;
+
+/** Rader til dokumentutforskeren: alt som trengs for mapper, filtre og AI-status, uten full tekst og uttrekk. */
+export async function listDocumentRows(env: Env, orgId: string, f: DocumentFilter = {}): Promise<DocumentRow[]> {
+  const { where, params, limit } = documentFilter(orgId, f, 10000);
+  const rows = await all<Omit<DocumentRow, "ai" | "tag_ids"> & { tag_ids: string | null; ai_queued_at: number | null; held_at: number | null; has_extract: number }>(
+    env.DB,
+    `SELECT d.id, d.property_id, d.building_id, d.floor_id, d.room_id, d.component_id, d.title, d.filename, d.mime, d.size, d.kind, d.ns3451,
+            d.status, d.error, substr(d.summary, 1, 320) AS summary, d.text_chars, d.created_at, d.updated_at, d.analyzed_at, d.ai_queued_at, d.held_at,
+            d.extracted IS NOT NULL AS has_extract,
+            b.name AS building_name, p.name AS property_name, u.name AS uploaded_by_name, d.supplier_id, sp.name AS supplier_name,
+            ${x("supplier")}, ${x("component")}, ${x("manufacturer")}, ${x("warranty_until")}, ${x("last_service_at")}, ${x("service_interval_months")},
+            ${TAG_IDS_SQL}
+     FROM documents d
+     LEFT JOIN buildings b ON b.id = d.building_id
+     LEFT JOIN properties p ON p.id = d.property_id
+     LEFT JOIN users u ON u.id = d.uploaded_by
+     LEFT JOIN suppliers sp ON sp.id = d.supplier_id
+     WHERE ${where} ORDER BY d.created_at DESC LIMIT ${limit}`,
+    ...params,
+  );
+  return rows.map(({ has_extract, ai_queued_at, held_at, tag_ids, ...row }) => ({
+    ...row,
+    service_interval_months: row.service_interval_months == null ? null : Number(row.service_interval_months),
+    tag_ids: tag_ids ? tag_ids.split(",") : [],
+    ai: aiStateOf({ ...row, ai_queued_at, held_at, has_extract }),
+  }));
 }
 
 const TEXT_HEAD = 5000;
@@ -113,7 +161,7 @@ export async function listDocumentBriefs(env: Env, orgId: string, f: DocumentFil
      WHERE ${where} ORDER BY d.created_at DESC LIMIT ${limit}`,
     ...params,
   );
-  if (f.q || f.kind || f.floor_id || f.room_id || f.component_id || f.unplaced) return rows;
+  if (f.q || f.kind || f.part_id || f.floor_id || f.room_id || f.component_id || f.unplaced || f.tag_id || f.ai) return rows;
   const incoming = await incomingBriefs(env, orgId, { buildingId: f.building_id ?? null, propertyId: f.property_id ?? null });
   return [...rows, ...incoming].slice(0, limit);
 }
@@ -254,9 +302,9 @@ export async function documentCatalog(env: Env, orgId: string): Promise<Document
        GROUP BY owner_kind, owner_bmn`,
       orgId,
     ),
-    all<{ bmn: string; building_bmn: string | null; building_number: string | null }>(
+    all<{ bmn: string; building_bmn: string | null; building_number: string | null; unit_number: string | null }>(
       env.DB,
-      `SELECT bmn, building_bmn, building_number FROM bm_units WHERE org_id = ?`,
+      `SELECT bmn, building_bmn, building_number, unit_number FROM bm_units WHERE org_id = ?`,
       orgId,
     ),
   ]);
@@ -288,6 +336,23 @@ export async function documentCatalog(env: Env, orgId: string): Promise<Document
     const id = (u.building_bmn ? idByBmn.get(u.building_bmn) : undefined) ?? (u.building_number ? idByNumber.get(u.building_number) : undefined);
     if (id) unitParent.set(u.bmn, id);
   }
+  const numbersByBuilding = new Map<string, string[]>();
+  const numbersByProperty = new Map<string, string[]>();
+  const propertyOfBuilding = new Map(buildings.map((b) => [b.id, b.property_id]));
+  for (const u of units) {
+    const number = u.unit_number?.trim();
+    const buildingId = number ? unitParent.get(u.bmn) : undefined;
+    if (!number || !buildingId) continue;
+    const onBuilding = numbersByBuilding.get(buildingId) ?? [];
+    if (!onBuilding.includes(number)) onBuilding.push(number);
+    numbersByBuilding.set(buildingId, onBuilding);
+    const propertyId = propertyOfBuilding.get(buildingId);
+    if (!propertyId) continue;
+    const onProperty = numbersByProperty.get(propertyId) ?? [];
+    if (!onProperty.includes(number)) onProperty.push(number);
+    numbersByProperty.set(propertyId, onProperty);
+  }
+  const unitNumbers = (list: string[] | undefined) => (list ?? []).slice().sort((a, b) => a.localeCompare(b, "nb"));
   for (const row of pending) {
     const n = Number(row.n) || 0;
     if (row.owner_kind === "unit") addPending(unitParent.get(row.owner_bmn), n);
@@ -313,6 +378,7 @@ export async function documentCatalog(env: Env, orgId: string): Promise<Document
       name: b.name?.trim() || "Bygg",
       address: address && address.localeCompare(b.name?.trim() || "", "nb", { sensitivity: "accent" }) !== 0 ? address : null,
       number: bmn || b.building_number?.trim() || null,
+      unit_numbers: unitNumbers(numbersByBuilding.get(b.id)),
       document_count: count,
       files_ready: !(stillFetching || stillImporting),
     };
@@ -331,6 +397,7 @@ export async function documentCatalog(env: Env, orgId: string): Promise<Document
         name: p.name?.trim() || "Eiendom",
         address: address && address.localeCompare(p.name?.trim() || "", "nb", { sensitivity: "accent" }) !== 0 ? address : null,
         number: propertyNumber(p),
+        unit_numbers: unitNumbers(numbersByProperty.get(p.id)),
         document_count: count,
         files_ready: !waitingProperties.has(p.id),
       };
@@ -344,6 +411,7 @@ export async function documentCatalog(env: Env, orgId: string): Promise<Document
       name: "Uten plassering",
       address: "Dokumenter som ikke ligger på en eiendom eller et bygg",
       number: null,
+      unit_numbers: [],
       document_count: loose,
       files_ready: true,
     });
@@ -353,13 +421,16 @@ export async function documentCatalog(env: Env, orgId: string): Promise<Document
   return items;
 }
 
-function presentDocument<T extends { extracted: string | Document["extracted"] | null }>(row: T): T {
-  if (typeof row.extracted !== "string") return row;
-  return { ...row, extracted: parseStoredExtract(row.extracted) };
+type StoredDocument = Omit<Document, "extracted" | "tag_ids" | "ai"> & { extracted: string | null; tag_ids: string | null };
+
+function presentDocument<T extends StoredDocument>(row: T): Omit<T, "extracted" | "tag_ids"> & Document {
+  const extracted = parseStoredExtract(row.extracted);
+  const ai = aiStateOf({ ...row, ai_queued_at: row.ai_queued_at ?? null, analyzed_at: row.analyzed_at ?? null, has_extract: row.extracted != null });
+  return { ...row, extracted, tag_ids: row.tag_ids ? row.tag_ids.split(",") : [], ai };
 }
 
 export async function getDocument(env: Env, orgId: string, id: string): Promise<Document & { r2_key: string }> {
-  const d = await first<Document & { r2_key: string; extracted: string | null }>(env.DB, `${SELECT} WHERE d.id = ? AND d.org_id = ?`, id, orgId);
+  const d = await first<StoredDocument & { r2_key: string }>(env.DB, `${SELECT} WHERE d.id = ? AND d.org_id = ?`, id, orgId);
   if (!d || !sees(d)) throw notFound("Dokumentet");
   d.mime = await ensurePreviewMime(env, d);
   return presentDocument(d);
@@ -369,11 +440,12 @@ export async function updateDocument(env: Env, orgId: string, id: string, patch:
   const existing = await getDocument(env, orgId, id);
   assertCanEdit(existing);
   const next: Record<string, unknown> = { ...patch, updated_at: now() };
-  const locKeys = ["property_id", "building_id", "floor_id", "room_id"] as const;
+  const locKeys = ["property_id", "building_id", "floor_id", "room_id", "part_id"] as const;
   if (locKeys.some((k) => k in patch)) {
     const loc = await resolveWritableLocation(env, orgId, {
       property_id: patch.property_id !== undefined ? patch.property_id : existing.property_id,
       building_id: patch.building_id !== undefined ? patch.building_id : patch.property_id !== undefined ? null : existing.building_id,
+      part_id: patch.part_id !== undefined ? patch.part_id : patch.building_id !== undefined || patch.property_id !== undefined ? null : existing.part_id,
       floor_id: patch.floor_id !== undefined ? patch.floor_id : patch.building_id !== undefined || patch.property_id !== undefined ? null : existing.floor_id,
       room_id: patch.room_id !== undefined ? patch.room_id : locKeys.slice(0, 3).some((k) => patch[k] !== undefined) ? null : existing.room_id,
     });
@@ -387,7 +459,7 @@ export async function updateDocument(env: Env, orgId: string, id: string, patch:
     env.DB,
     "documents",
     next,
-    ["title", "kind", "ns3451", "summary", "property_id", "building_id", "floor_id", "room_id", "component_id", "updated_at"],
+    ["title", "kind", "ns3451", "summary", "property_id", "building_id", "part_id", "floor_id", "room_id", "component_id", "updated_at"],
     { sql: "id = ? AND org_id = ?", params: [id, orgId] },
   );
   if (stmt) await stmt.run();
@@ -401,6 +473,7 @@ export async function deleteDocument(env: Env, orgId: string, id: string) {
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM document_chunks_fts WHERE document_id = ?`).bind(id),
     env.DB.prepare(`DELETE FROM document_text WHERE document_id = ?`).bind(id),
+    env.DB.prepare(`DELETE FROM document_tag_links WHERE document_id = ?`).bind(id),
     env.DB.prepare(`DELETE FROM ifc_elements WHERE document_id = ?`).bind(id),
     env.DB.prepare(`DELETE FROM ifc_models WHERE document_id = ?`).bind(id),
     env.DB.prepare(`DELETE FROM documents WHERE id = ? AND org_id = ?`).bind(id, orgId),
@@ -414,7 +487,7 @@ export async function searchDocuments(
   env: Env,
   orgId: string,
   q: string,
-  f: { building_id?: string | null; property_id?: string | null; kind?: string | null; limit?: number } = {},
+  f: { building_id?: string | null; property_id?: string | null; kind?: string | null; tag_id?: string | null; limit?: number } = {},
 ): Promise<SearchHit[]> {
   const base = ftsQuery(q);
   if (!base) return [];
@@ -425,6 +498,7 @@ export async function searchDocuments(
     if (f.building_id) where.push("d.building_id = ?"), params.push(f.building_id);
     if (f.property_id) where.push("d.property_id = ?"), params.push(f.property_id);
     if (f.kind) where.push("d.kind = ?"), params.push(f.kind);
+    if (f.tag_id) where.push(IN_TAG_SQL), params.push(f.tag_id, orgId);
     const scope = scopeSql({ building: "d.building_id", property: "d.property_id" });
     where.push(scope.sql), params.push(...scope.params);
     // Hent flere treff enn grensen og slå sammen per dokument
@@ -457,6 +531,7 @@ export async function searchDocuments(
   if (f.building_id) where.push("d.building_id = ?"), params.push(f.building_id);
   if (f.property_id) where.push("d.property_id = ?"), params.push(f.property_id);
   if (f.kind) where.push("d.kind = ?"), params.push(f.kind);
+  if (f.tag_id) where.push(IN_TAG_SQL), params.push(f.tag_id, orgId);
   const scope = scopeSql({ building: "d.building_id", property: "d.property_id" });
   where.push(scope.sql), params.push(...scope.params);
   const meta = await all<{ id: string; title: string; kind: Document["kind"]; building_id: string | null; building_name: string | null; extracted: string | null }>(
@@ -478,6 +553,9 @@ export async function searchDocuments(
   return found;
 }
 
+/** Hvor lenge agenten venter på et uttrekk som noen andre allerede startet. */
+const EXTRACT_WAIT_MS = 90_000;
+
 /** Leser uttrukket tekst i sider (for agenter) */
 export async function readDocumentText(env: Env, orgId: string, id: string, offset = 0, maxChars = 12000) {
   const doc = await getDocument(env, orgId, id);
@@ -493,4 +571,66 @@ export async function readDocumentText(env: Env, orgId: string, id: string, offs
     has_more: start + slice.length < text.length,
     next_offset: start + slice.length < text.length ? start + slice.length : null,
   };
+}
+
+/** Bokstaver og tall i små bokstaver, med posisjonen hvert tegn hadde i originalen */
+function letters(text: string): { flat: string; at: number[] } {
+  let flat = "";
+  const at: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (/[\p{L}\p{N}]/u.test(ch)) {
+      flat += ch.toLowerCase();
+      at.push(i);
+    }
+  }
+  return { flat, at };
+}
+
+/**
+ * Finner et utdrag i dokumentteksten uten å bry seg om store bokstaver, tegnsetting og markdown.
+ * Treffer ikke hele utdraget, prøves stadig kortere biter fra starten og slutten.
+ * Siden leses fra nærmeste «Page N»-overskrift over treffet (toMarkdown lager dem for PDF).
+ */
+export async function locateInDocument(env: Env, orgId: string, id: string, quote: string): Promise<{ found: boolean; page: number | null; excerpt: string | null }> {
+  await getDocument(env, orgId, id);
+  const row = await first<{ content: string }>(env.DB, `SELECT content FROM document_text WHERE document_id = ?`, id);
+  const text = stripConverterMetadata(row?.content ?? "");
+  const hay = letters(text);
+  const words = quote.split(/\s+/).filter(Boolean);
+  const tries: string[] = [quote];
+  for (let n = words.length - 1; n >= 4; n--) tries.push(words.slice(0, n).join(" "), words.slice(words.length - n).join(" "));
+  for (const t of tries) {
+    const needle = letters(t).flat;
+    if (needle.length < 6) continue;
+    const hit = hay.flat.indexOf(needle);
+    if (hit === -1) continue;
+    const start = hay.at[hit]!;
+    const end = hay.at[hit + needle.length - 1]! + 1;
+    let page: number | null = null;
+    for (const m of text.slice(0, start).matchAll(/^#{1,4}[ \t]*(?:Page|Side)[ \t]+(\d+)[ \t]*$/gim)) page = Number(m[1]);
+    return { found: true, page, excerpt: text.slice(start, end) };
+  }
+  return { found: false, page: null, excerpt: null };
+}
+
+/**
+ * Samme lesing som readDocumentText, men et dokument som fortsatt behandles leses ferdig først.
+ * Den som har siden åpen eller spør agenten, hopper foran køen. En fersk leie betyr at uttrekket
+ * allerede går, og da venter vi på resultatet i stedet for å starte et nytt.
+ */
+export async function readDocumentForAgent(env: Env, orgId: string, id: string, offset = 0, maxChars = 15000) {
+  const firstRead = await readDocumentText(env, orgId, id, offset, maxChars);
+  if (firstRead.text || firstRead.document.status !== "processing") return firstRead;
+  if (await claimDocumentExtract(env, orgId, id)) {
+    await processDocument(env, id);
+  } else {
+    const deadline = Date.now() + EXTRACT_WAIT_MS;
+    while (Date.now() < deadline) {
+      await sleep(2000);
+      const row = await first<{ status: string }>(env.DB, `SELECT status FROM documents WHERE id = ? AND org_id = ?`, id, orgId);
+      if (!row || row.status !== "processing") break;
+    }
+  }
+  return readDocumentText(env, orgId, id, offset, maxChars);
 }

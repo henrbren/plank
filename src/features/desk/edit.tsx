@@ -155,7 +155,7 @@ export function useRemoveLease() {
   const remove = async (target: { caseId?: string | null; leaseId?: string | null; unitId?: string | null; title: string }) => {
     const ok = await confirm({
       title: `Fjerne ${target.title}?`,
-      message: "Dette tas bort fra pulten. Ligger objektet bare her, fjernes det også. Brev slettes. Oppgaver blir liggende.",
+      message: "Dette tas bort fra utleie. Ligger objektet bare her, fjernes det også. Brev slettes. Oppgaver blir liggende.",
       confirm: "Fjern",
       danger: true,
     });

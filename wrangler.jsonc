@@ -43,20 +43,22 @@
   // Henting fra Boligmappa fortsetter her. Hvert kall spør flere bygg og laster ned noen filer, så samtalen ikke gjør jobben selv.
   "queues": {
     "producers": [{ "binding": "BOLIGMAPPA_QUEUE", "queue": "plank-boligmappa" }],
-    "consumers": [{ "queue": "plank-boligmappa", "max_batch_size": 1, "max_retries": 5, "max_concurrency": 1 }]
+    "consumers": [{ "queue": "plank-boligmappa", "max_batch_size": 1, "max_retries": 5, "max_concurrency": 3 }]
   },
 
   "workers_dev": true,
   // mappa.vixon.no er testdomene for Næringsmappa-merket. Vipps virker bare på *.laft.io (id.laft.io-allowlist).
   // LAFT-domener (mappa2.laft.io) er Cloudflare for SaaS-hostnavn på vixon.no med plank.vixon.no som fallback origin.
-  // Hvert hostnavn trenger egen rute, og ruten kan først lages når hostnavnet er aktivt (ellers feiler deploy med 10022).
+  // *.laft.io/* dekker nye LAFT-hostnavn før de er aktive. laft.io ligger på Cloudflare, så hostnavnet blir først
+  // aktivt når CNAME peker hit. En rute for ett bestemt hostnavn kan først lages når det er aktivt (ellers 10022).
   // Ikke legg til */*-rute: da tar Plank over alle andre sider på vixon.no.
   // leie.vixon.no er en egen worker (wrangler.leie.jsonc), ikke en rute her.
   "routes": [
     { "pattern": "plank.vixon.no", "custom_domain": true },
     { "pattern": "mappa.vixon.no", "custom_domain": true },
     { "pattern": "mappa2.laft.io/*", "zone_id": "79a35a13de00b15385084ac17463a31c" },
-    { "pattern": "sameie.laft.io/*", "zone_id": "79a35a13de00b15385084ac17463a31c" }
+    { "pattern": "sameie.laft.io/*", "zone_id": "79a35a13de00b15385084ac17463a31c" },
+    { "pattern": "*.laft.io/*", "zone_id": "79a35a13de00b15385084ac17463a31c" }
   ],
 
   "vars": {
@@ -64,10 +66,14 @@
     "EMAIL_FROM": "Plank <hei@plank.vixon.no>",
     "DEFAULT_MODEL": "claude-sonnet-5-5",
     "ALLOWED_EMAIL_DOMAINS": "",
-    "ADMIN_EMAILS": "henrik@vixon.no",
+    "ADMIN_EMAILS": "henrik@vixon.no,jonas.havord@laft.io",
     "DEV_MODE": "false",
     "STRIPE_PRICE_ID": "price_1UOdezInpBZEU4w8iIQ0xlnC",
-    "STRIPE_PRICE_ID_PRO": "price_1UTjzVInpBZEU4w8tTdPT0mT"
+    "STRIPE_PRICE_ID_PRO": "price_1UTjzVInpBZEU4w8tTdPT0mT",
+    "STRIPE_PRICE_ID_BASIS": "price_1Uix91InpBZEU4w8c4g3MJMs",
+    "STRIPE_PRICE_ID_BASIS_YEARLY": "price_1Uix91InpBZEU4w8P5F8Np2H",
+    "STRIPE_PRICE_ID_YEARLY": "price_1Uix92InpBZEU4w8mEWDbFLT",
+    "STRIPE_PRICE_ID_PRO_YEARLY": "price_1Uix92InpBZEU4w85bdnYG1L"
   }
   // Hemmeligheter settes med `wrangler secret put`:
   //   ANTHROPIC_API_KEY, RESEND_API_KEY

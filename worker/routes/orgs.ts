@@ -12,12 +12,22 @@ import { emailConfigured, memberInviteEmail, sendEmail } from "../lib/email";
 import { badRequest, body, forbidden, notFound } from "../lib/http";
 import { newId, normalizeEmail, now, osloDay, osloNextMonthStart, todayIso } from "../lib/util";
 import { describeAccess, inviteSchema, listMembers, memberPatchSchema, resolveMemberAccess, scopeStatements } from "../services/members";
-import { availablePlans, buildingCount, effectiveBuildingLimit, liveSubscription, presentPlan, seesProPlan, setPlan, stripeReady } from "../lib/billing";
+import { blockDomainRejoin, clearDomainBlock } from "../services/domains";
+import { availablePlans, buildingCount, effectiveBuildingLimit, isPublicSector, liveSubscription, presentPlan, seesProPlan, setPlan, stripeReady } from "../lib/billing";
 import { boligmappaConfigured, setBoligmappaNotify } from "../lib/boligmappa";
-import { forgetAiPause, usageByDay, usageThisMonth } from "../lib/usage";
+import { forgetAiPause, freeAllowance, usageByDay, usageThisMonth } from "../lib/usage";
 import { seedDemo } from "../lib/demo";
-import { changeSubscriptionPlan, createCreditCheckout, createPortalSession, createSubscriptionCheckout, ensureStripeCustomer } from "../lib/stripe";
+import {
+  activateSubscription,
+  changeSubscriptionPlan,
+  createCreditCheckout,
+  createInvoiceSubscription,
+  createPortalSession,
+  createSubscriptionCheckout,
+  ensureStripeCustomer,
+} from "../lib/stripe";
 import { logActivity } from "../lib/activity";
+import { logFunnel } from "../services/funnel";
 import { parseOrgModules } from "../../shared/modules";
 import {
   creditPack,
@@ -27,6 +37,7 @@ import {
   type Activation,
   type ActivityItem,
   type BillingInfo,
+  type BillingInterval,
   type BillingStatus,
   type Component,
   type Document,
@@ -39,16 +50,15 @@ import {
 } from "../../shared/types";
 import { createLoginLink, INVITE_TTL_MS } from "./auth";
 
-export async function createOrg(env: Env, name: string, ownerId: string) {
+/** Uten eier (flytting fra Næringsmappa) får ingen agent tidsplan før noen overtar organisasjonen. */
+export async function createOrg(env: Env, name: string, ownerId: string | null) {
   const id = newId("org");
   const t = now();
-  const stmts = [
-    env.DB.prepare(`INSERT INTO orgs (id, name, created_at) VALUES (?, ?, ?)`).bind(id, name, t),
-    env.DB.prepare(`INSERT INTO memberships (org_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)`).bind(id, ownerId, t),
-  ];
+  const stmts = [env.DB.prepare(`INSERT INTO orgs (id, name, created_at) VALUES (?, ?, ?)`).bind(id, name, t)];
+  if (ownerId) stmts.push(env.DB.prepare(`INSERT INTO memberships (org_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)`).bind(id, ownerId, t));
   for (const key of DEFAULT_TEMPLATE_KEYS) {
     const tpl = AGENT_TEMPLATES.find((a) => a.key === key)!;
-    const schedule = tpl.key === "hjelp" ? (tpl.schedule ?? null) : null;
+    const schedule = ownerId && tpl.key === "hjelp" ? (tpl.schedule ?? null) : null;
     stmts.push(
       insert(env.DB, "agents", {
         id: newId("agt"),
@@ -81,6 +91,7 @@ export async function createOrg(env: Env, name: string, ownerId: string) {
 export const orgs = new Hono<AppEnv>();
 
 const planSchema = z.enum(PLAN_IDS as [PlanId, ...PlanId[]]);
+const intervalSchema = z.enum(["month", "year"]);
 
 orgs.get("/billing", async (c) => {
   const orgId = c.get("orgId");
@@ -88,16 +99,25 @@ orgs.get("/billing", async (c) => {
     billing_status: BillingInfo["status"];
     plan: string;
     building_limit: number;
+    limit_by_admin: number | null;
     billing_note: string | null;
     stripe_customer_id: string | null;
     stripe_subscription_id: string | null;
     spend_limit_ore: number | null;
+    legacy_source: string | null;
+    billing_interval: BillingInterval;
+    invoiced: number;
   }>(
     c.env.DB,
-    `SELECT billing_status, plan, building_limit, billing_note, stripe_customer_id, stripe_subscription_id, spend_limit_ore FROM orgs WHERE id = ?`,
+    `SELECT billing_status, plan, building_limit, limit_by_admin, billing_note, stripe_customer_id, stripe_subscription_id, spend_limit_ore, legacy_source, billing_interval, invoiced FROM orgs WHERE id = ?`,
     orgId,
   );
-  const [count, usage] = await Promise.all([buildingCount(c.env, orgId), usageThisMonth(c.env, orgId)]);
+  const [count, usage, free, publicSector] = await Promise.all([
+    buildingCount(c.env, orgId),
+    usageThisMonth(c.env, orgId),
+    freeAllowance(c.env, orgId),
+    isPublicSector(c.env, orgId),
+  ]);
   const storedLimit = org ? effectiveBuildingLimit(org) : PLANS.standard.buildings;
   const elevate = seesProPlan() && !liveSubscription(org?.billing_status, org?.stripe_subscription_id);
   const shown = presentPlan(org?.plan, storedLimit, elevate);
@@ -110,10 +130,15 @@ orgs.get("/billing", async (c) => {
     building_count: count,
     stripe_ready: stripeReady(c.env),
     plans_available: availablePlans(c.env),
+    yearly_available: availablePlans(c.env, "year"),
+    interval: elevate ? "month" : (org?.billing_interval ?? "month"),
+    invoiced: !elevate && org?.invoiced === 1,
+    invoice_allowed: publicSector,
     note: org?.billing_note ?? null,
     spend_limit_ore: org?.spend_limit_ore ?? null,
     resets_at: osloNextMonthStart(),
     usage: elevate ? { ...usage, includedOre: Math.max(usage.includedOre, PLANS.pro.includedAiNok * 100), paused: false } : usage,
+    free: elevate ? null : free,
   };
   return c.json(info);
 });
@@ -131,13 +156,14 @@ orgs.get("/billing/daily", async (c) => {
 
 orgs.post("/billing/checkout", async (c) => {
   requireAdmin(c);
-  const input = await body(c, z.object({ plan: planSchema.optional() }));
+  const input = await body(c, z.object({ plan: planSchema.optional(), interval: intervalSchema.optional() }));
   const orgId = c.get("orgId");
   const org = await first<{ name: string; billing_status: string; stripe_subscription_id: string | null }>(
     c.env.DB,
     `SELECT name, billing_status, stripe_subscription_id FROM orgs WHERE id = ?`,
     orgId,
   );
+  const interval = input.interval ?? "month";
   if (org?.billing_status === "active" && org.stripe_subscription_id) throw badRequest("Abonnementet er allerede aktivt. Bytt plan i stedet.");
   const owner = await first<{ email: string }>(
     c.env.DB,
@@ -146,40 +172,97 @@ orgs.post("/billing/checkout", async (c) => {
   );
   const email = owner?.email ?? c.get("user").email;
   const customerId = await ensureStripeCustomer(c.env, orgId, email, org?.name ?? "Plank");
-  const base = c.env.APP_URL.replace(/\/$/, "");
+  // Tilbake til domenet brukeren kom fra. Økten på mappa.laft.io gjelder ikke på plank.vixon.no.
+  const base = publicOrigin(c);
   const url = await createSubscriptionCheckout(c.env, {
     orgId,
     customerId,
     plan: input.plan ?? "standard",
+    interval,
     successUrl: `${base}/o/${orgId}/abonnement?abonnement=ok`,
     cancelUrl: `${base}/o/${orgId}/abonnement`,
   });
+  await logFunnel(c.env, orgId, "checkout_started", { userId: c.get("user").id, detail: `${input.plan ?? "standard"}${interval === "year" ? " årlig" : ""}` });
   return c.json({ url });
+});
+
+/** Kommuner og andre offentlige virksomheter: abonnement med faktura, 30 dager */
+orgs.post("/billing/invoice", async (c) => {
+  requireAdmin(c);
+  const input = await body(
+    c,
+    z.object({
+      plan: planSchema,
+      interval: intervalSchema,
+      email: z.string().trim().toLowerCase().email("Skriv en gyldig e-postadresse for fakturaen").max(200),
+      reference: z.string().trim().min(2, "Skriv referansen fakturaen skal merkes med").max(100),
+    }),
+  );
+  const orgId = c.get("orgId");
+  if (!(await isPublicSector(c.env, orgId))) throw badRequest("Faktura er for kommuner og andre offentlige virksomheter. Betal med kort i stedet.");
+  const org = await first<{ name: string; org_nr: string | null; billing_status: string; stripe_subscription_id: string | null }>(
+    c.env.DB,
+    `SELECT name, org_nr, billing_status, stripe_subscription_id FROM orgs WHERE id = ?`,
+    orgId,
+  );
+  if (org?.billing_status === "active" && org.stripe_subscription_id) throw badRequest("Abonnementet er allerede aktivt. Bytt plan i stedet.");
+  const customerId = await ensureStripeCustomer(c.env, orgId, input.email, org?.name ?? "Plank");
+  await logFunnel(c.env, orgId, "checkout_started", { userId: c.get("user").id, detail: `${input.plan}${input.interval === "year" ? " årlig" : ""} faktura` });
+  const result = await createInvoiceSubscription(c.env, {
+    orgId,
+    customerId,
+    plan: input.plan,
+    interval: input.interval,
+    email: input.email,
+    reference: input.reference,
+    orgNr: org?.org_nr ?? null,
+  });
+  await c.env.DB.prepare(`UPDATE orgs SET billing_interval = ?, invoiced = 1 WHERE id = ?`).bind(input.interval, orgId).run();
+  await activateSubscription(c.env, orgId, customerId, result.subscriptionId, input.plan);
+  forgetAiPause(orgId);
+  await logActivity(c.env, {
+    orgId,
+    actor: { type: "user", id: c.get("user").id, name: c.get("user").name ?? c.get("user").email },
+    action: "billing.invoice_started",
+    entityType: "org",
+    entityId: orgId,
+    summary: `Startet ${PLANS[input.plan].name} med ${input.interval === "year" ? "årlig" : "månedlig"} faktura til ${input.email}`,
+  });
+  return c.json({ ok: true, invoiceUrl: result.invoiceUrl });
 });
 
 orgs.post("/billing/plan", async (c) => {
   requireAdmin(c);
-  const { plan } = await body(c, z.object({ plan: planSchema }));
+  const input = await body(c, z.object({ plan: planSchema, interval: intervalSchema.optional() }));
+  const { plan } = input;
   const orgId = c.get("orgId");
-  const org = await first<{ billing_status: string; stripe_subscription_id: string | null; plan: string }>(
+  const org = await first<{ billing_status: string; stripe_subscription_id: string | null; plan: string; billing_interval: BillingInterval }>(
     c.env.DB,
-    `SELECT billing_status, stripe_subscription_id, plan FROM orgs WHERE id = ?`,
+    `SELECT billing_status, stripe_subscription_id, plan, billing_interval FROM orgs WHERE id = ?`,
     orgId,
   );
   if (org?.billing_status !== "active" || !org.stripe_subscription_id) throw badRequest("Start abonnementet først.");
-  if (org.plan === plan) return c.json({ ok: true, plan, payUrl: null });
-  const result = await changeSubscriptionPlan(c.env, org.stripe_subscription_id, plan);
+  const interval = input.interval ?? org.billing_interval;
+  if (org.plan === plan && org.billing_interval === interval) return c.json({ ok: true, plan, payUrl: null });
+  const result = await changeSubscriptionPlan(c.env, org.stripe_subscription_id, plan, interval);
   if (!result.applied) return c.json({ ok: false, plan: planOf(org.plan).id, payUrl: result.payUrl });
   const previous = await setPlan(c.env, orgId, plan);
+  await c.env.DB.prepare(`UPDATE orgs SET billing_interval = ? WHERE id = ?`).bind(interval, orgId).run();
   forgetAiPause(orgId);
-  if (previous) {
+  const how = (i: BillingInterval) => (i === "year" ? "årlig" : "månedlig");
+  const summary = previous
+    ? `Byttet plan fra ${PLANS[previous].name} til ${PLANS[plan].name}${interval !== org.billing_interval ? `, nå ${how(interval)} betaling` : ""}`
+    : interval !== org.billing_interval
+      ? `Byttet fra ${how(org.billing_interval)} til ${how(interval)} betaling`
+      : null;
+  if (summary) {
     await logActivity(c.env, {
       orgId,
       actor: { type: "user", id: c.get("user").id, name: c.get("user").name ?? c.get("user").email },
       action: "billing.plan_changed",
       entityType: "org",
       entityId: orgId,
-      summary: `Byttet plan fra ${PLANS[previous].name} til ${PLANS[plan].name}`,
+      summary,
     });
   }
   return c.json({ ok: true, plan, payUrl: null });
@@ -221,7 +304,7 @@ orgs.post("/billing/credits", async (c) => {
     orgId,
   );
   const customerId = await ensureStripeCustomer(c.env, orgId, owner?.email ?? c.get("user").email, org.name);
-  const base = c.env.APP_URL.replace(/\/$/, "");
+  const base = publicOrigin(c);
   const url = await createCreditCheckout(c.env, {
     orgId,
     customerId,
@@ -536,6 +619,7 @@ orgs.post("/members", async (c) => {
     ).bind(orgId, user.id, access.role, access.canEdit ? 1 : 0, access.scope, access.expiresAt, c.get("user").id, t, t),
     ...scopeStatements(c.env, orgId, user.id, access),
   ]);
+  await clearDomainBlock(c.env, orgId, user.id);
 
   const org = await first<{ name: string }>(c.env.DB, `SELECT name FROM orgs WHERE id = ?`, orgId);
   const brand = brandOf(c);
@@ -632,6 +716,7 @@ orgs.delete("/members/:userId", async (c) => {
     c.env.DB.prepare(`DELETE FROM membership_scope WHERE org_id = ? AND user_id = ?`).bind(orgId, userId),
     c.env.DB.prepare(`DELETE FROM memberships WHERE org_id = ? AND user_id = ?`).bind(orgId, userId),
   ]);
+  if (userId !== c.get("user").id) await blockDomainRejoin(c.env, orgId, userId, target.email);
   await logActivity(c.env, { orgId, actor: userActor(c), action: "member.removed", summary: `Fjernet tilgangen til ${target.email}` });
   return c.json({ ok: true });
 });

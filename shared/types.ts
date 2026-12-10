@@ -1,10 +1,292 @@
 // Delte typer mellom Worker (API) og React-appen.
 
 import type { OrgModule } from "./modules";
+import type { Focus } from "./focus";
 
 export type { OrgModule };
 
 export type Role = "owner" | "admin" | "member";
+
+/** Flytting fra Næringsmappa (lite.laft.io) */
+export type LegacyStatus = "new" | "queued" | "creating" | "created" | "existing" | "skipped" | "error";
+
+export interface LegacyCustomer {
+  orgNr: string;
+  name: string | null;
+  orgForm: string | null;
+  /** Bygg koblet i Næringsmappa, ifølge boligmappa-ms */
+  linkedBuildings: number;
+  /** Dokumenter boligmappa-ms har overført til LAFT */
+  laftDocuments: number;
+  contactEmail: string | null;
+  contactName: string | null;
+  status: LegacyStatus;
+  orgId: string | null;
+  error: string | null;
+  updatedAt: number;
+  claimed: boolean;
+  members: number;
+  buildings: number;
+  documents: number;
+  importStatus: string | null;
+}
+
+/** Sameier og borettslag (merkevaren sameie) i plattformadmin */
+export interface AdminSameie {
+  orgId: string;
+  name: string;
+  orgNr: string | null;
+  createdAt: number;
+  fromNaeringsmappa: boolean;
+  claimed: boolean;
+  members: number;
+  buildings: number;
+  /** Bygg med bygningsnummer som ennå ikke har Boligmappa-nummer */
+  waiting: number;
+  /** Bygg Plank kjenner fra Boligmappa og tilgangslistene */
+  boligmappaBuildings: number;
+  documents: number;
+  importStatus: string | null;
+  grantsCheckedAt: number | null;
+}
+
+export interface SameieSetupBuilding {
+  number: string;
+  address: string | null;
+  boligmappaNumber: string | null;
+  status: "created" | "existing" | "skipped";
+  note: string | null;
+}
+
+export interface SameieSetupResult {
+  orgId: string;
+  name: string;
+  created: boolean;
+  buildings: SameieSetupBuilding[];
+  boligmappa: "started" | "refreshed" | "off";
+}
+
+// ─── Plattformadmin ──────────────────────────────────────────────────────────
+
+export interface AdminOrg {
+  id: string;
+  name: string;
+  created_at: number;
+  org_nr: string | null;
+  brand: string | null;
+  legacy_source: string | null;
+  claimed_at: number | null;
+  suspended_at: number | null;
+  suspended_reason: string | null;
+  billing_status: BillingStatus;
+  plan: PlanId;
+  building_limit: number;
+  effective_limit: number;
+  billing_note: string | null;
+  stripe_subscription_id: string | null;
+  spend_limit_ore: number | null;
+  included_ore: number;
+  members: number;
+  owners: number;
+  properties: number;
+  buildings: number;
+  documents: number;
+  owner_email: string | null;
+  owner_name: string | null;
+  last_activity_at: number | null;
+  last_login_at: number | null;
+  month_cost_ore: number;
+  month_billed_ore: number;
+  month_trial_ore: number;
+  credit_ore: number;
+  credit_drawn_ore: number;
+}
+
+export interface AdminTotals {
+  orgs: number;
+  users: number;
+  buildings: number;
+  properties: number;
+  paying: number;
+  cost_ore: number;
+  billed_ore: number;
+}
+
+export interface AdminMember {
+  user_id: string;
+  email: string;
+  name: string | null;
+  role: Role;
+  created_at: number;
+  last_login_at: number | null;
+  blocked_at: number | null;
+}
+
+export interface AdminCreditGrant {
+  id: string;
+  pack_id: string;
+  credit_ore: number;
+  remaining_ore: number;
+  price_ore: number;
+  purchased_at: number;
+  expires_at: number;
+}
+
+export interface AdminActivity {
+  id: string;
+  actor_name: string | null;
+  actor_type: string;
+  action: string;
+  summary: string | null;
+  created_at: number;
+}
+
+export interface AdminOrgDetail {
+  org: AdminOrg;
+  members: AdminMember[];
+  properties: { id: string; name: string; city: string | null; address: string | null; buildings: number }[];
+  buildings: { id: string; name: string; building_type: string | null; gross_area: number | null; year_built: number | null; property_name: string; city: string | null }[];
+  documents: { status: string; n: number }[];
+  boligmappa: { status: string; phase: string | null; auto_import: boolean; error: string | null; updated_at: number | null } | null;
+  credits: AdminCreditGrant[];
+  activity: AdminActivity[];
+  log: AdminLogEntry[];
+  /** Medlemmene hentes fra denne, og disse henter medlemmer herfra */
+  link: { from: { id: string; name: string } | null; to: { id: string; name: string }[] };
+}
+
+export interface AdminUser {
+  id: string;
+  email: string;
+  name: string | null;
+  vipps_name: string | null;
+  created_at: number;
+  blocked_at: number | null;
+  blocked_reason: string | null;
+  last_login_at: number | null;
+  sessions: number;
+  orgs: number;
+  /** Organisasjonene (i listen over brukere) */
+  org_list?: { id: string; name: string; role: Role }[];
+  platform_admin: boolean;
+}
+
+export interface AdminUserDetail {
+  user: AdminUser;
+  memberships: { org_id: string; org_name: string; role: Role; can_edit: boolean; scope: string; expires_at: number | null; created_at: number }[];
+  sessions: AdminSession[];
+  laft: { server_name: string | null; email: string | null; role: string | null; area_name: string | null; status: string; updated_at: number }[];
+  log: AdminLogEntry[];
+}
+
+export interface AdminLogEntry {
+  id: string;
+  admin_email: string;
+  action: string;
+  org_id: string | null;
+  org_name: string | null;
+  target_type: string | null;
+  target_id: string | null;
+  summary: string;
+  created_at: number;
+}
+
+/** Hvordan økten ble startet. Eldre økter har ingen metode. */
+export type SessionMethod = "lenke" | "demo" | "laft" | "vipps" | "admin" | "hjelp";
+
+export interface AdminSession {
+  id: string;
+  user_id: string;
+  user_email: string;
+  user_name: string | null;
+  platform_admin: boolean;
+  method: SessionMethod | null;
+  ip: string | null;
+  user_agent: string | null;
+  created_at: number;
+  last_seen_at: number | null;
+  expires_at: number;
+  impersonator_email: string | null;
+  /** Økten du selv bruker nå */
+  current: boolean;
+}
+
+export interface AdminSecurity {
+  stats: {
+    sessions: number;
+    users: number;
+    logins_24h: number;
+    impersonations: number;
+    blocked_users: number;
+    suspended_orgs: number;
+    throttled_24h: number;
+    public_shares: number;
+  };
+  sessions: AdminSession[];
+  /** Grenser for forsøk (innlogging, oppslag, delte lenker) siste døgn, mest brukt først */
+  throttles: { kind: string; subject: string; n: number; last_at: number }[];
+  /** E-poster som har bedt om mange innloggingslenker siste døgn */
+  link_requests: { email: string; n: number; used: number; last_at: number }[];
+  admins: { email: string; user_id: string | null; name: string | null; last_login_at: number | null; sessions: number }[];
+  blocked: { id: string; email: string; name: string | null; blocked_at: number; blocked_reason: string | null }[];
+  suspended: { id: string; name: string; suspended_at: number; suspended_reason: string | null }[];
+}
+
+export type AdminShareKind = "document" | "folder" | "artifact";
+
+export interface AdminShare {
+  kind: AdminShareKind;
+  id: string;
+  title: string;
+  mode: Exclude<ShareMode, "off">;
+  org_id: string;
+  org_name: string;
+  place: string | null;
+  updated_at: number | null;
+}
+
+export interface AdminAccessRequest {
+  id: string;
+  kind: "org" | "kommune";
+  org_nr: string;
+  org_name: string | null;
+  brand: string;
+  email: string;
+  name: string;
+  user_id: string | null;
+  ip: string | null;
+  status: "pending" | "approving" | "approved" | "rejected";
+  ms_error: string | null;
+  decision_note: string | null;
+  decided_by: string | null;
+  decided_at: number | null;
+  org_id: string | null;
+  created_at: number;
+}
+
+export interface AdminOps {
+  pulses: { cron: number | null; queue: number | null };
+  imports: { org_id: string; org_name: string; status: string; phase: string | null; auto_import: boolean; fail_count: number; error: string | null; updated_at: number | null }[];
+  documents: { processing: number; oldest_processing_at: number | null; stuck: number; errors: number; errors_week: number };
+  processing_by_org: { org_id: string; org_name: string; n: number; oldest: number }[];
+  document_errors: { id: string; org_id: string; org_name: string; title: string; error: string | null; updated_at: number }[];
+  download_errors: { error: string; n: number }[];
+  agents: { done: number; error: number; running: number; stuck: number };
+  agent_errors: { id: string; org_id: string; org_name: string; agent_name: string; error: string | null; started_at: number }[];
+  invoice_errors: { id: string; org_id: string; org_name: string; status: string; error: string | null; billed_ore: number; created_at: number }[];
+  legacy: Record<string, number>;
+  file_purges: number;
+}
+
+export interface AdminUsage {
+  days: number;
+  since: number;
+  totals: { cost_ore: number; billed_ore: number; billable_ore: number; calls: number };
+  daily: { day: string; cost_ore: number; billed_ore: number; calls: number }[];
+  models: { model: string; cost_ore: number; calls: number; input_tokens: number; output_tokens: number }[];
+  sources: { source: string; cost_ore: number; calls: number }[];
+  orgs: { org_id: string; org_name: string; cost_ore: number; billed_ore: number; billable_ore: number; calls: number }[];
+}
 
 export interface User {
   id: string;
@@ -24,23 +306,39 @@ export interface OrgSummary {
   expires_on: string | null;
   /** E-post når Boligmappa senere får nye dokumenter */
   bm_notify: boolean;
+  /** Plattformadmin ser arbeidsflaten med lesetilgang uten å være medlem */
+  support?: boolean;
+  /** Kontoen er stengt av Plank */
+  suspended?: boolean;
 }
 
 export interface Me {
   user: User;
   orgs: OrgSummary[];
+  /** Leverandørfirmaene brukeren jobber for */
+  suppliers?: { id: string; name: string }[];
   platformAdmin?: boolean;
+  /** Plattformadmin som er logget inn som brukeren («logg inn som») */
+  impersonator?: { email: string; name: string | null } | null;
+  /** Organisasjoner brukeren kan bli med i via e-postdomenet sitt */
+  joinable?: JoinableOrg[];
+  /** E-postdomenet er godkjent et sted, men adressen er ikke bekreftet med en innloggingslenke ennå */
+  joinNeedsVerifiedEmail?: boolean;
 }
 
 export type BillingStatus = "none" | "demo" | "active" | "past_due" | "canceled";
 
 export type PlanId = "basis" | "standard" | "pro";
 
-/** Beløp er i kroner inkl. mva. includedAiNok er AI-bruken som følger med hver måned. */
+export type BillingInterval = "month" | "year";
+
+/** Beløp er i kroner inkl. mva. includedAiNok er AI-bruken som følger med hver måned, også med årlig betaling. */
 export interface Plan {
   id: PlanId;
   name: string;
   priceNok: number;
+  /** Pris for ett år betalt på forskudd */
+  yearNok: number;
   includedAiNok: number;
   buildings: number;
   blurb: string;
@@ -48,9 +346,9 @@ export interface Plan {
 
 /** Rekkefølgen er rang: lavere indeks er en mindre pakke. Nye organisasjoner starter på standard. */
 export const PLANS: Record<PlanId, Plan> = {
-  basis: { id: "basis", name: "Basis", priceNok: 290, includedAiNok: 50, buildings: 3, blurb: "For den som starter med noen få bygg." },
-  standard: { id: "standard", name: "Standard", priceNok: 990, includedAiNok: 300, buildings: 10, blurb: "For forvaltere som vil i gang med noen få bygg." },
-  pro: { id: "pro", name: "Pro", priceNok: 3000, includedAiNok: 1200, buildings: 50, blurb: "For porteføljer der agentene jobber hver dag." },
+  basis: { id: "basis", name: "Basis", priceNok: 290, yearNok: 2988, includedAiNok: 50, buildings: 3, blurb: "For den som starter med noen få bygg." },
+  standard: { id: "standard", name: "Standard", priceNok: 990, yearNok: 10188, includedAiNok: 300, buildings: 10, blurb: "For forvaltere som vil i gang med noen få bygg." },
+  pro: { id: "pro", name: "Pro", priceNok: 3000, yearNok: 31080, includedAiNok: 1200, buildings: 50, blurb: "For porteføljer der agentene jobber hver dag." },
 };
 
 export const PLAN_IDS = Object.keys(PLANS) as PlanId[];
@@ -58,6 +356,13 @@ export const PLAN_IDS = Object.keys(PLANS) as PlanId[];
 export function planOf(id: string | null | undefined): Plan {
   return PLANS[id as PlanId] ?? PLANS.standard;
 }
+
+/** Det årlig betaling tilsvarer per måned */
+export const yearMonthlyNok = (plan: Plan) => Math.round(plan.yearNok / 12);
+/** Kroner spart i året med årlig betaling */
+export const yearSavingNok = (plan: Plan) => plan.priceNok * 12 - plan.yearNok;
+/** Laveste besparelse i hele prosent, så «spar X %» stemmer for alle planene */
+export const YEAR_SAVING_PCT = Math.min(...Object.values(PLANS).map((p) => Math.round((yearSavingNok(p) / (p.priceNok * 12)) * 100)));
 
 export interface BillingInfo {
   status: BillingStatus;
@@ -72,12 +377,91 @@ export interface BillingInfo {
   stripe_ready: boolean;
   /** Planer som har pris i Stripe og kan velges */
   plans_available: PlanId[];
+  /** Planer som også kan betales årlig */
+  yearly_available: PlanId[];
+  interval: BillingInterval;
+  /** Betales med faktura (30 dager) i stedet for kort */
+  invoiced: boolean;
+  /** Kommuner og andre offentlige virksomheter kan velge faktura */
+  invoice_allowed: boolean;
   note: string | null;
   /** Øvre grense for ekstra bruk per måned, i øre inkl. mva. null = ubegrenset. */
   spend_limit_ore: number | null;
   /** Når inkludert bruk nullstilles (starten av neste måned) */
   resets_at: number;
   usage: UsageMonth;
+  /** Prøve uten abonnement. null når organisasjonen betaler, har avtale eller er demo. */
+  free: FreeAllowance | null;
+}
+
+/** Ett klikk fra nettleseren. Punktene er andeler (0–1) av elementet og vinduet. */
+export interface ClickInput {
+  path: string;
+  selector: string | null;
+  label: string | null;
+  rx: number | null;
+  ry: number | null;
+  vx: number;
+  vy: number;
+}
+
+/** Klikkart for plattformadmin: klikk på én side de siste 30 dagene */
+export interface ClickMap {
+  path: string;
+  since: number;
+  total: number;
+  spots: { selector: string | null; label: string | null; n: number; rx: number | null; ry: number | null; vx: number; vy: number }[];
+  pages: { path: string; n: number }[];
+  users: { id: string; email: string; n: number }[];
+}
+
+/** Én sidevisning fra nettleseren. at er nettleserens klokke i ms. */
+export interface PageViewInput {
+  path: string;
+  session: string;
+  at: number;
+}
+
+/** Ett steg i stitreet: hvor mange økter som kom hit, og hvor mange som sluttet her */
+export interface FlowNode {
+  path: string;
+  n: number;
+  exits: number;
+  /** De vanligste neste sidene. Resten er samlet i other. */
+  children: FlowNode[];
+  other: number;
+}
+
+/** Adferdsanalyse for plattformadmin */
+export interface AdminBehavior {
+  since: number;
+  days: number;
+  orgId: string | null;
+  totals: { sessions: number; users: number; views: number; orgs: number };
+  daily: { day: string; sessions: number; users: number }[];
+  /** Startsidene, med stiene videre (inntil 6 steg) */
+  flow: FlowNode[];
+  pages: { path: string; views: number; sessions: number; entrances: number; exits: number; avg_ms: number | null }[];
+  clicks: { path: string; label: string; n: number }[];
+  orgs: { id: string; name: string; sessions: number; users: number }[];
+  /** Salgstrakten: organisasjoner som har nådd hvert steg i perioden */
+  funnel: { step: FunnelStep; orgs: number }[];
+  /** Organisasjoner per bruksområde, valgt eller gjettet */
+  focus: { focus: string; orgs: number; chosen: number }[];
+}
+
+/** Det som er gratis før abonnementet er startet. AI-bruken er totalt, ikke per måned. */
+export interface FreeAllowance {
+  /** Agenter og chat, i øre inkl. mva */
+  ai_used_ore: number;
+  ai_limit_ore: number;
+  /** Dokumenter AI har lest, opptil grensen */
+  documents_read: number;
+  documents_limit: number;
+  /** Lagret, men AI leser dem først når abonnementet er startet */
+  documents_waiting: number;
+  /** Flyttet fra Næringsmappa og ikke overtatt ennå. Da leses ingen dokumenter. */
+  unclaimed: boolean;
 }
 
 /** AI-bruk per dag denne måneden, i øre inkl. mva, fordelt på hva som brukte den */
@@ -200,6 +584,7 @@ export interface Building {
   property_id: string;
   name: string;
   building_number: string | null;
+  boligmappa_number?: string | null;
   building_type: string | null;
   year_built: number | null;
   gross_area: number | null;
@@ -226,11 +611,40 @@ export interface Room {
   id: string;
   building_id: string;
   floor_id: string;
+  /** Seksjonen eller enheten rommet hører til */
+  part_id: string | null;
   name: string;
   number: string | null;
   usage: string | null;
   area: number | null;
   ifc_guid: string | null;
+}
+
+/** Forslag til type. Feltet er fritekst, så organisasjonen kan bruke egne ord. */
+export const PART_KINDS = ["Seksjon", "Oppgang", "Fløy", "Leilighet", "Lokale", "Enhet"] as const;
+
+/** «H0201 Leilighet» eller bare navnet */
+export function partLabel(p: { name: string; number: string | null }): string {
+  return p.number && !p.name.includes(p.number) ? `${p.number} ${p.name}` : p.name;
+}
+
+/** Seksjon eller enhet i et bygg. Kan ligge under en annen (leiligheter i en oppgang). */
+export interface BuildingPart {
+  id: string;
+  building_id: string;
+  parent_id: string | null;
+  floor_id: string | null;
+  kind: string;
+  name: string;
+  number: string | null;
+  usage: string | null;
+  area: number | null;
+  description: string | null;
+  /** Delingslenke til seksjonsmappen */
+  share_mode: ShareMode;
+  share_token: string | null;
+  created_at: number;
+  updated_at: number;
 }
 
 /** Kompakt tre for sidepanelet */
@@ -245,12 +659,21 @@ export interface TreeFloor {
   level: number;
   rooms: TreeRoom[];
 }
+export interface TreePart {
+  id: string;
+  parent_id: string | null;
+  floor_id: string | null;
+  kind: string;
+  name: string;
+  number: string | null;
+}
 export interface TreeBuilding {
   id: string;
   name: string;
   has_image: boolean;
   updated_at: number;
   floors: TreeFloor[];
+  parts: TreePart[];
 }
 export interface TreeProperty {
   id: string;
@@ -266,6 +689,7 @@ export interface TreeProperty {
 export interface Component {
   id: string;
   building_id: string | null;
+  part_id: string | null;
   floor_id: string | null;
   room_id: string | null;
   name: string;
@@ -363,12 +787,62 @@ export interface DocumentPlace {
   address: string | null;
   /** Boligmappa-nummer, bygningsnummer eller gnr/bnr */
   number: string | null;
+  /** Enhetsnummer fra Boligmappa, for eksempel H0301. Tom når nummeret ikke er hentet inn. */
+  unit_numbers?: string[];
   document_count: number;
   /** False mens Boligmappa-listen fortsatt hentes og ingen filer er inne ennå */
   files_ready: boolean;
 }
 
 export interface Document {
+  id: string;
+  property_id: string | null;
+  building_id: string | null;
+  part_id: string | null;
+  floor_id: string | null;
+  room_id: string | null;
+  component_id: string | null;
+  title: string;
+  filename: string;
+  mime: string;
+  size: number;
+  kind: DocumentKind;
+  ns3451: string | null;
+  status: DocumentStatus;
+  error: string | null;
+  /** Lagret uten AI-lesing fordi den gratis kvoten er brukt. Leses når abonnementet er startet. */
+  held_at?: number | null;
+  summary: string | null;
+  extracted: DocumentExtract | null;
+  text_chars: number | null;
+  uploaded_by: string | null;
+  /** Leverandøren som la inn dokumentet */
+  supplier_id?: string | null;
+  supplier_name?: string | null;
+  share_mode: ShareMode;
+  share_token: string | null;
+  created_at: number;
+  updated_at: number;
+  analyzed_at?: number | null;
+  ai_queued_at?: number | null;
+  /** Mappene dokumentet ligger i */
+  tag_ids?: string[];
+  /** Hva AI har gjort med dokumentet */
+  ai?: DocumentAiState;
+  // utvidet ved listing
+  building_name?: string | null;
+  property_name?: string | null;
+}
+
+/**
+ * Hvor langt AI har kommet med et dokument.
+ * done: lest og klassifisert · todo: kan leses, men er ikke lest · queued: står i kø · processing: leses nå
+ * error: feilet · unreadable: filtypen kan ikke leses · model: IFC-modell (vises i BIM-viseren)
+ */
+export type DocumentAiState = "done" | "todo" | "queued" | "processing" | "error" | "unreadable" | "model" | "held";
+
+/** Rad i dokumentutforskeren. Lett nok til å hente tusenvis på én gang. */
+export interface DocumentRow {
   id: string;
   property_id: string | null;
   building_id: string | null;
@@ -384,14 +858,76 @@ export interface Document {
   status: DocumentStatus;
   error: string | null;
   summary: string | null;
-  extracted: DocumentExtract | null;
   text_chars: number | null;
-  uploaded_by: string | null;
   created_at: number;
   updated_at: number;
-  // utvidet ved listing
-  building_name?: string | null;
-  property_name?: string | null;
+  analyzed_at: number | null;
+  building_name: string | null;
+  property_name: string | null;
+  uploaded_by_name: string | null;
+  /** Leverandøren som la inn dokumentet via leverandørsiden */
+  supplier_id: string | null;
+  supplier_name: string | null;
+  ai: DocumentAiState;
+  tag_ids: string[];
+  /** Fra AI-uttrekket */
+  supplier: string | null;
+  component: string | null;
+  manufacturer: string | null;
+  warranty_until: string | null;
+  last_service_at: string | null;
+  service_interval_months: number | null;
+}
+
+export const TAG_COLORS = {
+  stone: { label: "Grå", hex: "#8a8175" },
+  red: { label: "Rød", hex: "#d1493a" },
+  orange: { label: "Oransje", hex: "#e07b2e" },
+  amber: { label: "Gul", hex: "#d4a017" },
+  green: { label: "Grønn", hex: "#3f9a5c" },
+  teal: { label: "Turkis", hex: "#2b9a96" },
+  blue: { label: "Blå", hex: "#3b7dd8" },
+  violet: { label: "Lilla", hex: "#7c5cd6" },
+  pink: { label: "Rosa", hex: "#d0569a" },
+} as const;
+export type TagColor = keyof typeof TAG_COLORS;
+
+/** Mappe (etikett) for dokumenter */
+export interface DocumentTag {
+  id: string;
+  name: string;
+  color: TagColor;
+  /** Hva som hører hjemme her. AI sorterer etter teksten. */
+  description: string | null;
+  /** AI legger nye dokumenter som passer, i mappen */
+  auto: boolean;
+  document_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+/** AI foreslår en ny mappe med dokumentene som hører hjemme der */
+export interface TagSuggestion {
+  name: string;
+  description: string;
+  color: TagColor;
+  document_ids: string[];
+}
+
+/** AI mener dokumentet hører hjemme i mappen */
+export interface TagDocumentSuggestion {
+  document_id: string;
+  reason: string | null;
+}
+
+/** AI-køen for dokumentene i organisasjonen */
+export interface DocumentAiStatus {
+  /** Claude er satt opp på serveren */
+  configured: boolean;
+  queued: number;
+  processing: number;
+  /** Melding når AI-bruken er satt på pause, ellers null */
+  paused: string | null;
 }
 
 export interface SearchHit {
@@ -433,6 +969,7 @@ export interface Task {
   id: string;
   property_id: string | null;
   building_id: string | null;
+  part_id: string | null;
   floor_id: string | null;
   room_id: string | null;
   component_id: string | null;
@@ -475,7 +1012,7 @@ export type ToolGroup =
 
 export const TOOL_GROUPS: Record<ToolGroup, { label: string; description: string; write?: boolean }> = {
   documents: { label: "Les dokumenter", description: "Søke i og lese opplastede dokumenter" },
-  documents_write: { label: "Klassifisere dokumenter", description: "Endre tittel, type, NS 3451-kode og plassering på dokumenter", write: true },
+  documents_write: { label: "Klassifisere dokumenter", description: "Endre tittel, type, NS 3451-kode og plassering på dokumenter, og sortere dem i mapper", write: true },
   portfolio: { label: "Les portefølje", description: "Se eiendommer, bygg, etasjer og rom" },
   portfolio_write: { label: "Endre portefølje", description: "Opprette og endre bygg, etasjer og rom", write: true },
   components: { label: "Les komponenter", description: "Se komponenter, serviceintervaller og tilstand" },
@@ -579,7 +1116,7 @@ export interface AgentRun {
 
 /** Hva brukeren ser på i arbeidsflaten – sendes med hver melding */
 export interface FocusContext {
-  type: "org" | "property" | "building" | "floor" | "room" | "document" | "component" | "task" | "artifact";
+  type: "org" | "property" | "building" | "part" | "floor" | "room" | "document" | "component" | "task" | "artifact";
   id?: string;
   label?: string;
 }
@@ -615,6 +1152,17 @@ export interface StoredMessage {
   created_at: number;
 }
 
+/** Et sted agenten peker på i et dokument (show_in_document). Dokumentvisningen blar dit og markerer det. */
+export interface DocumentPoint {
+  document_id: string;
+  /** Ordrett utdrag fra dokumentteksten */
+  quote: string;
+  /** Siden i PDF-en, når teksten har sidemarkører */
+  page: number | null;
+  /** Kort forklaring som vises ved markeringen */
+  note: string | null;
+}
+
 /** Hendelser som strømmes fra /messages (SSE) */
 export type ChatEvent =
   | { type: "message_start"; message_id: string }
@@ -622,14 +1170,15 @@ export type ChatEvent =
   | { type: "thinking"; text: string }
   | { type: "tool_start"; id: string; name: string; label: string }
   | { type: "tool_input"; id: string; input: unknown }
-  | { type: "tool_result"; id: string; name: string; ok: boolean; summary: string; link?: EntityLink }
+  /** navigate er en plank://-lenke. Panelet åpner den med en gang, men bare mens svaret strømmer. */
+  | { type: "tool_result"; id: string; name: string; ok: boolean; summary: string; link?: EntityLink; navigate?: string; point?: DocumentPoint }
   | { type: "message_done"; message_id: string }
   | { type: "title"; title: string }
   | { type: "error"; error: string }
   | { type: "done" };
 
 export interface EntityLink {
-  type: "document" | "task" | "component" | "artifact" | "building" | "property" | "floor" | "room";
+  type: "document" | "task" | "component" | "artifact" | "building" | "property" | "part" | "floor" | "room";
   id: string;
   label: string;
 }
@@ -669,6 +1218,8 @@ export interface DeskRow {
 export interface DeskHome {
   today: string;
   empty: boolean;
+  /** Utleieeksempelet eller demoporteføljen ligger inne og kan fjernes. */
+  sample: boolean;
   kpis: DeskKpi[];
   rows: DeskRow[];
   /** Leieforhold uten frist. De er ikke i køen, men kan redigeres. */
@@ -771,7 +1322,146 @@ export interface DeskAct {
 // ─── Artifacts ───────────────────────────────────────────────────────────────
 
 /** off = bare i organisasjonen. login = innloggede med lenken. link = alle med lenken. */
-export type ArtifactShareMode = "off" | "login" | "link";
+export type ShareMode = "off" | "login" | "link";
+export type ArtifactShareMode = ShareMode;
+
+// ─── QR-merker ───────────────────────────────────────────────────────────────
+
+export type QrTargetType = "property" | "building" | "part" | "floor" | "room" | "component";
+
+export const QR_TARGET_LABEL: Record<QrTargetType, string> = {
+  property: "Eiendom",
+  building: "Bygg",
+  part: "Seksjon",
+  floor: "Etasje",
+  room: "Rom",
+  component: "Komponent",
+};
+
+export interface QrCode {
+  id: string;
+  code: string;
+  target_type: QrTargetType;
+  target_id: string;
+  share_mode: ShareMode;
+  allow_reports: boolean;
+  artifact_id: string | null;
+  artifact_title: string | null;
+  scans: number;
+  last_scanned_at: number | null;
+  created_at: number;
+  /** Navnet på stedet eller komponenten */
+  name: string;
+  /** Hvor det ligger, f.eks. «Sagbruket › Hovedbygg › 2. etasje» */
+  place: string | null;
+  /** Merket over (bygget, etasjen …) deler mer åpent, og det gjelder også her */
+  inherited?: { mode: ShareMode; from: QrTargetType } | null;
+}
+
+export interface QrDocument {
+  id: string;
+  title: string;
+  filename: string;
+  mime: string;
+  kind: DocumentKind;
+  size: number;
+  inline: boolean;
+  created_at: number;
+}
+
+export interface QrComponentInfo {
+  manufacturer: string | null;
+  model: string | null;
+  tfm: string | null;
+  ns3451: string | null;
+  last_service_at: string | null;
+  next_service_at: string | null;
+  service_interval_months: number | null;
+  condition: string | null;
+}
+
+/** Det alle som skanner får. Medlemmer henter i tillegg QrMemberView. */
+export interface QrScan {
+  code: string;
+  orgName: string;
+  type: QrTargetType;
+  name: string;
+  place: string | null;
+  component: QrComponentInfo | null;
+  loggedIn: boolean;
+  /** Innlogget medlem som ser stedet */
+  member: { orgId: string } | null;
+  /** Innlogget leverandør koblet til organisasjonen */
+  supplier: { id: string; name: string; orgId: string } | null;
+  /** null = dokumentene er ikke delt med deg */
+  documents: QrDocument[] | null;
+  /** Logg inn for å se dokumentene */
+  loginForDocuments: boolean;
+  page: { title: string; url: string } | null;
+  allowReports: boolean;
+}
+
+export interface QrHistoryItem {
+  id: string;
+  at: number;
+  who: string | null;
+  summary: string;
+}
+
+/** Skannesiden for medlemmer */
+export interface QrMemberView {
+  qr: QrCode;
+  canEdit: boolean;
+  loc: { property_id: string | null; building_id: string | null; part_id: string | null; floor_id: string | null; room_id: string | null; component_id: string | null };
+  component: Component | null;
+  components: Pick<Component, "id" | "name" | "tfm" | "next_service_at" | "condition">[];
+  documents: QrDocument[];
+  tasks: Task[];
+  photos: Record<string, QrDocument[]>;
+  history: QrHistoryItem[];
+}
+
+/** Et dokument delt med lenke */
+export interface SharedDocument {
+  title: string;
+  filename: string;
+  mime: string;
+  size: number;
+  kind: DocumentKind;
+  /** Kan vises i nettleseren (PDF, bilde, tekst) */
+  inline: boolean;
+  orgName: string;
+  place: string | null;
+  created_at: number;
+  mode: Exclude<ShareMode, "off">;
+}
+
+/** En seksjonsmappe delt med lenke: seksjonens dokumenter og byggets fellesdokumenter */
+export interface SharedFolder {
+  orgName: string;
+  title: string;
+  kind: string;
+  building: string;
+  property: string;
+  address: string | null;
+  mode: Exclude<ShareMode, "off">;
+  documents: {
+    id: string;
+    title: string;
+    filename: string;
+    kind: DocumentKind;
+    size: number;
+    inline: boolean;
+    created_at: number;
+    /** «section» = seksjonen selv eller enheter under den, «common» = felles for bygget/eiendommen */
+    group: "section" | "common";
+    /** Hvor i bygget dokumentet hører til, når det ikke er seksjonen selv */
+    place: string | null;
+  }[];
+}
+
+/** Stedet en side er knyttet til. Det mest spesifikke nivået gjelder. */
+export type ArtifactPlaceType = "property" | "building" | "part" | "floor" | "room";
 
 export interface Artifact {
   id: string;
@@ -779,6 +1469,11 @@ export interface Artifact {
   description: string | null;
   property_id: string | null;
   building_id: string | null;
+  part_id: string | null;
+  floor_id: string | null;
+  room_id: string | null;
+  /** 1 = vises som egen fane på stedet */
+  place_tab: number;
   current_version: number;
   pinned: number;
   sidebar_order: number | null;
@@ -792,6 +1487,8 @@ export interface Artifact {
   created_at: number;
   updated_at: number;
   building_name?: string | null;
+  /** Lesbart sted, f.eks. «Hovedbygg › Oppgang A». Med ved listing. */
+  place_label?: string | null;
 }
 
 /** Det en delingslenke viser. Ingen tilgang til resten av organisasjonen. */
@@ -943,6 +1640,9 @@ export interface LaftDashboard {
 export interface BmUnit {
   bmn: string;
   name: string;
+  /** Enhetsnummer fra Boligmappa, for eksempel H0301. */
+  unitNumber: string | null;
+  address: string | null;
   documentCount: number;
 }
 
@@ -955,6 +1655,8 @@ export interface BmBuilding {
   yearBuilt: number | null;
   documentCount: number;
   importedBuildingId: string | null;
+  /** Satt når raden selv er en boenhet som ikke ligger under et bygg. */
+  unitNumber: string | null;
   units: BmUnit[];
 }
 
@@ -1021,6 +1723,32 @@ export interface TransferStatus {
   mailed: boolean;
   agentsWithTool: number;
   agentsTotal: number;
+}
+
+/**
+ * Boligmappa-status for ett bygg i porteføljen. Teller både byggets egne dokumenter og boenhetene i det.
+ * - listing: vi venter på dokumentlisten fra Boligmappa
+ * - copying: listen er hentet, filene kopieres inn
+ * - waiting: Boligmappa svarer tregt eller feiler, og vi prøver igjen selv
+ * - empty: Boligmappa viser ingen dokumenter på bygget
+ * - missing: Boligmappa kjenner ikke bygget eller ga feil på listen
+ * - done: alt Boligmappa har vist oss, er inne
+ */
+export interface BmBuildingStatus {
+  linked: boolean;
+  bmn: string | null;
+  state: "off" | "listing" | "copying" | "waiting" | "empty" | "missing" | "done";
+  /** Dokumenter Boligmappa har listet for bygget */
+  listed: number;
+  /** Dokumenter fra Boligmappa som ligger i arkivet */
+  imported: number;
+  pending: number;
+  failed: number;
+  checkedAt: number | null;
+  nextCheckAt: number | null;
+  retryInMs: number | null;
+  /** Feilen fra Boligmappa, når den finnes */
+  problem: string | null;
 }
 
 /** Ett steg i automatisk henting fra Boligmappa (trakten for nye Næringsmappa-kunder) */
@@ -1138,6 +1866,47 @@ export interface Member {
   expires_on: string | null;
   expired: boolean;
   invited_by: string | null;
+  /** Domenet personen kom inn via, når hen ikke ble invitert */
+  joined_domain?: string | null;
+}
+
+/** off: av · request: administrator godkjenner · auto: rett inn */
+export type DomainJoinMode = "off" | "request" | "auto";
+
+export interface OrgDomain {
+  id: string;
+  domain: string;
+  verified: boolean;
+  verified_at: number | null;
+  verified_via: "dns" | "plattform" | null;
+  /** TXT-posten som beviser at dere eier domenet */
+  txt_value: string;
+  join_mode: DomainJoinMode;
+  can_edit: boolean;
+  scope: "all" | "limited";
+  places: MemberPlace[];
+  members: number;
+  pending: number;
+  created_at: number;
+}
+
+export interface DomainJoinRequest {
+  user_id: string;
+  email: string;
+  name: string | null;
+  domain: string;
+  created_at: number;
+}
+
+/** Organisasjon brukeren kan bli med i fordi e-postdomenet er godkjent */
+export interface JoinableOrg {
+  org_id: string;
+  org_name: string;
+  domain: string;
+  mode: "request" | "auto";
+  pending: boolean;
+  can_edit: boolean;
+  limited: boolean;
 }
 
 export interface MemberAccessInput {
@@ -1147,4 +1916,356 @@ export interface MemberAccessInput {
   property_ids: string[];
   building_ids: string[];
   expires_on: string | null;
+}
+
+// ─── Studio og avsløring ──────────────────────────────────────────────────────
+
+/** Det agentene fant i dokumentene. Regnes ut fra det som alt er lest, uten ny AI-bruk. */
+export interface Findings {
+  /** I arkivet totalt */
+  documents: number;
+  /** Lest av AI */
+  read: number;
+  /** Lagret, men venter på abonnement før AI leser dem */
+  waiting: number;
+  buildings: number;
+  /** Ulike komponenter (anlegg og produkter) nevnt i dokumentene */
+  components: number;
+  suppliers: { name: string; documents: number }[];
+  supplierCount: number;
+  manufacturers: number;
+  /** Dokumenter med serviceintervall */
+  serviceIntervals: number;
+  /** Garantier som gjelder, og hvor mange som løper ut innen ett år */
+  warranties: { active: number; expiring: number };
+  kinds: { kind: DocumentKind; documents: number }[];
+  /** NS 3451 hovedgrupper med dokumenter */
+  systems: { code: string; label: string; documents: number }[];
+  /** Hovedgrupper uten et eneste dokument */
+  missing: string[];
+  /** Ekte dokumenter med sammendrag, til å vise hva agentene leser */
+  highlights: { document_id: string; title: string; summary: string; kind: DocumentKind; building_name: string | null }[];
+  /** Anslag for hele arkivet når bare en del er lest */
+  projection: { components: number; suppliers: number } | null;
+  serviceOverdue: number;
+  serviceSoon: number;
+  openTasks: number;
+  /** Navn til personlige forslag */
+  sample: { building: string | null; component: string | null; supplier: string | null };
+}
+
+export interface ShowcaseIdea {
+  key: string;
+  title: string;
+  pitch: string;
+  /** Bestillingen til Sidebyggeren. null for det som lages uten AI. */
+  prompt: string | null;
+  kind: "page" | "agent" | "instant";
+}
+
+export interface Showcase {
+  focus: Focus;
+  /** Brukeren har valgt selv */
+  chosen: boolean;
+  auto: Focus;
+  reasons: string[];
+  findings: Findings;
+  ideas: ShowcaseIdea[];
+  prompts: string[];
+  trial: boolean;
+  /** Første bygg er gratis uten abonnement */
+  gift: { available: boolean; conversationId: string | null };
+  builderAgentId: string | null;
+  pages: number;
+  utleie: boolean;
+}
+
+export type FunnelStep =
+  | "reveal_seen"
+  | "focus_set"
+  | "build_started"
+  | "page_created"
+  | "paywall_seen"
+  | "checkout_started"
+  | "paid"
+  | "digest_sent"
+  | "digest_opened";
+
+// ─── Leverandører ────────────────────────────────────────────────────────────
+
+export type SupplierRole = "admin" | "member";
+export type SupplierLinkStatus = "requested" | "active" | "rejected" | "revoked";
+
+export interface SupplierSummary {
+  id: string;
+  name: string;
+  org_nr: string | null;
+  role: SupplierRole;
+}
+
+/** En invitasjon fra et område til personen som er logget inn */
+export interface SupplierInvite {
+  id: string;
+  org_id: string;
+  org_name: string;
+  company: string | null;
+  invited_by_name: string | null;
+  created_at: number;
+}
+
+export interface SupplierHome {
+  suppliers: SupplierSummary[];
+  invites: SupplierInvite[];
+}
+
+/** Et område leverandøren er koblet til, sett fra leverandøren */
+export interface SupplierArea {
+  org_id: string;
+  org_name: string;
+  status: SupplierLinkStatus;
+  documents: number;
+  last_upload_at: number | null;
+  created_at: number;
+}
+
+export interface SupplierMember {
+  user_id: string;
+  email: string;
+  name: string | null;
+  role: SupplierRole;
+  created_at: number;
+}
+
+export interface SupplierDetail {
+  supplier: SupplierSummary;
+  members: SupplierMember[];
+  areas: SupplierArea[];
+}
+
+/** Et sted leverandøren kan legge dokumenter: en eiendom, eller et bygg på eiendommen */
+export interface SupplierPlace {
+  property_id: string;
+  property_name: string;
+  building_id: string | null;
+  building_name: string | null;
+  address: string | null;
+  city: string | null;
+}
+
+export interface SupplierDocument {
+  id: string;
+  title: string;
+  filename: string;
+  kind: DocumentKind;
+  status: DocumentStatus;
+  size: number;
+  property_id: string | null;
+  building_id: string | null;
+  property_name: string | null;
+  building_name: string | null;
+  uploaded_by_name: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+/** Leverandørene til et område, sett fra området */
+export interface AreaSupplier {
+  supplier_id: string;
+  name: string;
+  org_nr: string | null;
+  status: SupplierLinkStatus;
+  message: string | null;
+  requested_by_email: string | null;
+  documents: number;
+  last_upload_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AreaSupplierInvite {
+  id: string;
+  email: string;
+  company: string | null;
+  invited_by_name: string | null;
+  created_at: number;
+}
+
+export interface AreaSuppliers {
+  suppliers: AreaSupplier[];
+  invites: AreaSupplierInvite[];
+}
+
+// ─── Salgsverktøy (utsendelser i admin) ──────────────────────────────────────
+
+export type OutreachSource = "CRM" | "Commercial" | "Brønnøysund";
+export type OutreachStatus = "draft" | "running" | "paused" | "done";
+export type OutreachMetric = "click" | "open";
+
+export interface OutreachAudience {
+  /** Tom liste betyr alle segmenter */
+  segments: string[];
+  minDocuments: number;
+  /** Tom liste betyr alle kilder */
+  sources: OutreachSource[];
+  /** Hopp over adresser som står på flere organisasjoner (regnskapsførere, forvaltere) */
+  skipShared: boolean;
+  onlyWithSuppliers: boolean;
+}
+
+export interface OutreachVariant {
+  /** 0 er første e-post, 1 og 2 er oppfølginger */
+  step: number;
+  label: string;
+  delay_days: number;
+  subject: string;
+  body: string;
+  cta: string;
+}
+
+export interface OutreachCampaignInput {
+  name: string;
+  brand: string;
+  from_name: string;
+  from_email: string;
+  reply_to: string | null;
+  sender_info: string;
+  audience: OutreachAudience;
+  max_recipients: number | null;
+  test_share: number;
+  decide_after_hours: number;
+  metric: OutreachMetric;
+  daily_cap: number;
+  weekdays_only: boolean;
+  variants: OutreachVariant[];
+}
+
+/** Hvor langt mottakerne har kommet. Hvert tall teller mottakere, ikke e-poster. */
+export interface OutreachFunnel {
+  recipients: number;
+  sent: number;
+  delivered: number;
+  opened: number;
+  clicked: number;
+  landed: number;
+  signed_up: number;
+  org: number;
+  documents: number;
+  paid: number;
+  unsubscribed: number;
+  bounced: number;
+}
+
+export interface OutreachCampaign extends OutreachCampaignInput {
+  id: string;
+  status: OutreachStatus;
+  winner: string | null;
+  decided_at: number | null;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+  funnel: OutreachFunnel;
+  /** Venter på at testen skal kåre en vinner */
+  waiting: number;
+  queued: number;
+  sent_24h: number;
+}
+
+export interface OutreachVariantStats {
+  label: string;
+  sent: number;
+  opened: number;
+  clicked: number;
+  landed: number;
+  org: number;
+}
+
+export type OutreachStage =
+  | "waiting"
+  | "queued"
+  | "stopped"
+  | "sent"
+  | "delivered"
+  | "opened"
+  | "clicked"
+  | "landed"
+  | "signed_up"
+  | "org"
+  | "documents"
+  | "paid"
+  | "unsubscribed"
+  | "bounced";
+
+export interface OutreachRecipient {
+  id: string;
+  org_nr: string;
+  org_name: string | null;
+  email: string;
+  contact: string | null;
+  test: boolean;
+  variant: string | null;
+  step: number;
+  status: string;
+  stop_reason: string | null;
+  next_at: number | null;
+  messages: number;
+  first_sent_at: number | null;
+  last_sent_at: number | null;
+  opened_at: number | null;
+  clicked_at: number | null;
+  landed_at: number | null;
+  org_id: string | null;
+  stage: OutreachStage;
+}
+
+export interface OutreachCampaignDetail extends OutreachCampaign {
+  variant_stats: OutreachVariantStats[];
+  recipients: OutreachRecipient[];
+}
+
+export interface OutreachOverview {
+  leads: {
+    total: number;
+    with_email: number;
+    eligible: number;
+    brreg_pending: number;
+    last_sync: number | null;
+    history: number;
+    segments: { segment: string; leads: number; with_email: number }[];
+  };
+  suppressions: number;
+  sent_24h: number;
+  /** Tak per døgn for alle kampanjer samlet. Øker gradvis de første dagene. */
+  daily_limit: number;
+  sender: { from_email: string; shared_with_login: boolean; webhook: boolean; email: boolean };
+  campaigns: OutreachCampaign[];
+}
+
+export interface OutreachAudiencePreview {
+  count: number;
+  segments: { segment: string; count: number }[];
+  sample: { org_nr: string; name: string | null; email: string; contact: string | null; source: string; documents: number; buildings: number; suppliers: string[] }[];
+  skipped: { customers: number; suppressed: number; shared: number; persons: number; unchecked: number; recent: number; other: number };
+}
+
+export interface OutreachLead {
+  org_nr: string;
+  name: string | null;
+  org_form: string | null;
+  segment: string | null;
+  documents: number;
+  buildings: number;
+  suppliers: string[];
+  emails: { email: string; source: string }[];
+  registered: boolean;
+  customer_org_id: string | null;
+  last_contacted_at: number | null;
+  opened: boolean;
+  clicked: boolean;
+}
+
+export interface OutreachSuppression {
+  email: string;
+  reason: "unsubscribed" | "bounced" | "complained" | "manual";
+  detail: string | null;
+  created_at: number;
 }

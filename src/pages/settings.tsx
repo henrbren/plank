@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, CircleCheck, CircleAlert, CreditCard, FolderTree, KeyRound, Settings, UserPlus, Users } from "lucide-react";
-import { PLANS, type BillingInfo, type Member } from "@shared/types";
+import { PLANS, YEAR_SAVING_PCT, type BillingInfo, type Member } from "@shared/types";
 import { api } from "@/lib/api";
 import { useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { useNavFlags } from "@/lib/modules";
@@ -128,12 +128,16 @@ export function SettingsPage() {
                 </>
               ) : billing.data.status === "active" || billing.data.status === "past_due" ? (
                 <>
-                  <b>{PLANS[billing.data.plan].name}</b>, {PLANS[billing.data.plan].priceNok.toLocaleString("nb-NO")} kr/mnd inkl. mva. {billing.data.building_count} av {billing.data.building_limit} bygg er i bruk, og{" "}
+                  <b>{PLANS[billing.data.plan].name}</b>,{" "}
+                  {billing.data.interval === "year"
+                    ? `${PLANS[billing.data.plan].yearNok.toLocaleString("nb-NO")} kr i året`
+                    : `${PLANS[billing.data.plan].priceNok.toLocaleString("nb-NO")} kr/mnd`}{" "}
+                  inkl. mva. {billing.data.building_count} av {billing.data.building_limit} bygg er i bruk, og{" "}
                   {formatOre(billing.data.usage.billedOre)} av {formatOre(billing.data.usage.includedOre)} inkludert AI-bruk er brukt denne måneden.
                 </>
               ) : (
                 <>
-                  Basis koster {PLANS.basis.priceNok.toLocaleString("nb-NO")} kr/mnd, Standard {PLANS.standard.priceNok.toLocaleString("nb-NO")} kr/mnd og Pro {PLANS.pro.priceNok.toLocaleString("nb-NO")} kr/mnd, inkl. mva. Alle har AI-bruk inkludert hver måned.
+                  Basis koster {PLANS.basis.priceNok.toLocaleString("nb-NO")} kr/mnd, Standard {PLANS.standard.priceNok.toLocaleString("nb-NO")} kr/mnd og Pro {PLANS.pro.priceNok.toLocaleString("nb-NO")} kr/mnd, inkl. mva. Alle har AI-bruk inkludert hver måned, og årlig betaling gir {YEAR_SAVING_PCT} % rabatt.
                 </>
               )}
             </p>

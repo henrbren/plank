@@ -56,23 +56,19 @@ export function addMonths(iso: string, months: number): string | null {
 }
 
 /** Starten av måneden i Europe/Oslo, som epoch-ms */
+const osloMonthFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Oslo", year: "numeric", month: "2-digit" });
+const osloDayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Oslo", year: "numeric", month: "2-digit", day: "2-digit" });
+const osloTimeFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Oslo", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/** Midnatt den 1. i måneden i Europe/Oslo. Sommertid skifter aldri den 1., så midnatt er UTC+1 eller UTC+2. */
 export function osloMonthStart(at = Date.now()): number {
-  const ym = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Oslo", year: "numeric", month: "2-digit" }).format(new Date(at));
-  const guess = Date.parse(`${ym}-01T00:00:00Z`);
-  for (let t = guess - 14 * 3_600_000; t < guess + 14 * 3_600_000; t += 60_000) {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Europe/Oslo",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    }).formatToParts(new Date(t));
-    const get = (type: string) => parts.find((p) => p.type === type)?.value;
-    if (get("day") === "01" && get("hour") === "00" && get("minute") === "00" && `${get("year")}-${get("month")}` === ym) return t;
+  const ym = osloMonthFormat.format(new Date(at));
+  const utcMidnight = Date.parse(`${ym}-01T00:00:00Z`);
+  for (const hours of [1, 2]) {
+    const t = utcMidnight - hours * 3_600_000;
+    if (osloDayFormat.format(new Date(t)) === `${ym}-01` && osloTimeFormat.format(new Date(t)) === "00:00") return t;
   }
-  return guess;
+  return utcMidnight - 3_600_000;
 }
 
 export function osloNextMonthStart(at = Date.now()): number {
@@ -81,7 +77,7 @@ export function osloNextMonthStart(at = Date.now()): number {
 
 /** Datoen (YYYY-MM-DD) i Europe/Oslo */
 export function osloDay(at: number): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Oslo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(at));
+  return osloDayFormat.format(new Date(at));
 }
 
 /** «31. desember 2026» i Europe/Oslo */

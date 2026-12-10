@@ -1,13 +1,16 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { agentErrorText } from "../agent/history";
 import { runTurn, titleFrom } from "../agent/runtime";
 import type { AgentRow } from "../agent/tools";
-import { isLimited } from "../lib/access";
+import { currentAccess, isLimited } from "../lib/access";
 import { claudeConfigured } from "../lib/anthropic";
 import { all, first } from "../lib/db";
 import { ApiError, body, notFound } from "../lib/http";
 import { assertAiAvailable } from "../lib/usage";
+import { logFunnel } from "../services/funnel";
+import { giftBudget } from "../services/showcase";
 import { newId, now, parseJson } from "../lib/util";
 import type { ChatEvent, Conversation, FocusContext, StoredMessage } from "../../shared/types";
 
@@ -83,6 +86,7 @@ conversations.get("/:id", async (c) => {
 conversations.patch("/:id", async (c) => {
   const input = await body(c, z.object({ title: z.string().trim().min(1).max(120) }));
   const conv = await loadConversation(c, c.get("orgId"), c.get("user").id, c.req.param("id"));
+  if (conv.user_id !== c.get("user").id && !currentAccess().canEdit) throw new ApiError(403, "Du kan bare gi nytt navn til egne samtaler");
   await c.env.DB.prepare(`UPDATE conversations SET title = ? WHERE id = ?`).bind(input.title, conv.id).run();
   return c.json({ ok: true });
 });
@@ -103,11 +107,19 @@ conversations.post("/:id/messages", async (c) => {
   if (conv.source === "schedule") throw new ApiError(400, "Planlagte kjøringer kan ikke fortsettes – start en ny samtale");
   const agent = await first<AgentRow>(c.env.DB, `SELECT * FROM agents WHERE id = ? AND org_id = ?`, conv.agent_id, orgId);
   if (!agent) throw notFound("Agenten");
-  await assertAiAvailable(c.env, orgId);
+  const gift = await giftBudget(c.env, orgId, conv.id);
+  if (gift === null) {
+    try {
+      await assertAiAvailable(c.env, orgId);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 402) await logFunnel(c.env, orgId, "paywall_seen", { userId: user.id, once: "day" });
+      throw err;
+    }
+  }
 
-  // Lås samtalen mens agenten svarer (utløper etter 3 min i tilfelle krasj)
+  // Lås samtalen mens agenten svarer. Låsen friskes opp underveis, og slippes to minutter etter siste livstegn.
   const lock = await c.env.DB.prepare(`UPDATE conversations SET running_since = ? WHERE id = ? AND (running_since IS NULL OR running_since < ?)`)
-    .bind(now(), conv.id, now() - 3 * 60 * 1000)
+    .bind(now(), conv.id, now() - 2 * 60 * 1000)
     .run();
   if (!lock.meta.changes) throw new ApiError(409, "Agenten jobber fortsatt med forrige melding");
 
@@ -124,7 +136,10 @@ conversations.post("/:id/messages", async (c) => {
     }
   };
   const emit = (e: ChatEvent) => write(`data: ${JSON.stringify(e)}\n\n`);
-  const ping = setInterval(() => void write(`: ping\n\n`), 15000);
+  const ping = setInterval(() => {
+    void write(`: ping\n\n`);
+    void c.env.DB.prepare(`UPDATE conversations SET running_since = ? WHERE id = ? AND running_since IS NOT NULL`).bind(now(), conv.id).run().catch(() => undefined);
+  }, 15000);
 
   const task = (async () => {
     try {
@@ -133,11 +148,22 @@ conversations.post("/:id/messages", async (c) => {
         await c.env.DB.prepare(`UPDATE conversations SET title = ? WHERE id = ?`).bind(title, conv.id).run();
         await emit({ type: "title", title });
       }
-      await runTurn({ env: c.env, orgId, agent, conversationId: conv.id, user, text: input.text, context: input.context ?? null, emit });
+      await runTurn({
+        env: c.env,
+        orgId,
+        agent,
+        conversationId: conv.id,
+        user,
+        text: input.text,
+        context: input.context ?? null,
+        emit,
+        gift: gift !== null,
+        budgetOre: gift ?? undefined,
+      });
       await emit({ type: "done" });
     } catch (err) {
       console.error("Agentfeil", err);
-      await emit({ type: "error", error: err instanceof Error ? err.message : String(err) });
+      await emit({ type: "error", error: agentErrorText(err) });
     } finally {
       clearInterval(ping);
       await c.env.DB.prepare(`UPDATE conversations SET running_since = NULL WHERE id = ?`).bind(conv.id).run().catch(() => undefined);

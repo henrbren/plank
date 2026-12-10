@@ -4,6 +4,9 @@ import { insert } from "./db";
 import { indexDocumentText } from "./documents";
 import { addMonths, newId, now, todayIso } from "./util";
 
+/** Eiendommer som seedDemo oppretter. Brukes for å kunne fjerne dem igjen. */
+export const DEMO_PROPERTY_NAMES = ["Sagbruket kontorpark (demo)", "Elvebakken borettslag (demo)"] as const;
+
 /**
  * Demodata: to fiktive eiendommer med bygg, etasjer, rom, komponenter, dokumenter,
  * oppgaver og en levende artifact. Produsentnavn er oppdiktet.

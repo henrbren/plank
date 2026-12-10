@@ -1,14 +1,14 @@
 import type { Env } from "../env";
 import { BRANDS, type BrandId } from "../../shared/brand";
-import type { AutoImportStep, BmBuilding, BmDocument, BmEstate, BmTree, TransferStatus } from "../../shared/types";
+import type { AutoImportStep, BmBuilding, BmBuildingStatus, BmDocument, BmEstate, BmTree, TransferStatus } from "../../shared/types";
 import { activityStatement, logActivity } from "./activity";
-import { assertCanAddBuilding, buildingLimit } from "./billing";
+import { assertCanAddBuilding, buildingLimit, freeDocumentsLeft, PAID_STATUSES_SQL } from "./billing";
 import { brandOrigin, emailFrom } from "./brand";
 import { all, first, insert } from "./db";
-import { guessMime, kindOf, magicMime, processDocument } from "./documents";
+import { claimDocumentExtract, EXTRACT_CLAIM_MS, guessMime, kindOf, magicMime, processDocument } from "./documents";
 import { boligmappaNewDocumentsEmail, boligmappaReadyEmail, emailConfigured, sendEmail } from "./email";
 import { ApiError } from "./http";
-import { fetchWebhookDocuments, type MsWebhookDocument } from "./boligmappaMs";
+import { fetchGrantedBuildings, fetchWebhookDocuments, type MsWebhookDocument } from "./boligmappaMs";
 import { fetchRetry, isTimeout, isTransient, sleep, TransientError } from "./retry";
 import { newId, now, parseJson } from "./util";
 
@@ -141,6 +141,8 @@ interface Page {
   items: Json[];
   pageCount: number | null;
   total: number | null;
+  /** Boligmappa svarte 404. For dokumentlister betyr det at nummeret er ukjent der, ikke at lista er tom. */
+  notFound?: boolean;
 }
 
 function metaNumber(meta: Json, keys: string[]): number | null {
@@ -179,7 +181,10 @@ async function apiGet(env: Env, path: string, opts?: { failFast?: readonly numbe
     tokenCache = null;
     res = await call();
   }
-  if (res.status === 404) return { items: [], pageCount: 1, total: 0 };
+  if (res.status === 404) {
+    await res.body?.cancel().catch(() => undefined);
+    return { items: [], pageCount: 1, total: 0, notFound: true };
+  }
   if (!res.ok) throw new ApiError(502, `Boligmappa svarte ${res.status}`);
   const json = (await res.json().catch(() => {
     throw new TransientError("Boligmappa sendte et ufullstendig svar");
@@ -387,15 +392,16 @@ function buildingRow(orgId: string, raw: Json) {
   };
 }
 
-function unitRow(orgId: string, raw: Json) {
+export function unitRow(orgId: string, raw: Json) {
   const bmn = text(raw.boligmappaNumber);
   if (!bmn) return null;
   const building = asObj(raw.building) ?? {};
   const addr = addressOf(raw);
   const cad = cadastreOf(raw, addr.knr);
-  const unit = text(raw.unitNumber) ?? text(raw.apartmentNumber) ?? text(raw.propertyNumber);
+  // Boligmappa legger enhetsnummeret på bygget inne i property-objektet, f.eks. H0301.
+  const unit = text(building.unitNumber) ?? text(raw.unitNumber) ?? text(raw.apartmentNumber) ?? text(raw.propertyNumber);
   const street = addr.street;
-  const name = unit ? `${street ?? "Boenhet"} ${unit}`.trim() : street || `Boenhet ${bmn}`;
+  const name = unit ? `Boenhet ${unit}` : street || `Boenhet ${bmn}`;
   const buildingBmn = text(building.boligmappaNumber);
   return {
     orgId,
@@ -601,6 +607,15 @@ async function storeDocPage(env: Env, orgId: string, owner: DocOwner, page: numb
     .run();
 }
 
+const NOT_FOUND = { bm_buildings: "Boligmappa finner ikke bygget", bm_units: "Boligmappa finner ikke boenheten" } as const;
+
+/** Nummeret er ukjent i Boligmappa. Lista regnes som ferdig, men bygget viser hvorfor den er tom. */
+async function noteNotFound(env: Env, orgId: string, owner: DocOwner): Promise<void> {
+  await env.DB.prepare(`UPDATE ${owner.table} SET docs_fetched_at = ?, docs_error = ?, docs_attempts = 0 WHERE org_id = ? AND bmn = ?`)
+    .bind(now(), NOT_FOUND[owner.table], orgId, owner.bmn)
+    .run();
+}
+
 /** Ett bygg som feilet. 429 telles ikke her: da venter hele steget, og bygget beholder forsøkene sine. */
 async function noteListFailure(env: Env, orgId: string, owner: DocOwner, err: unknown): Promise<void> {
   const transient = isTransient(err);
@@ -647,10 +662,91 @@ async function archiveOnBuilding(env: Env, orgId: string, bmn: string): Promise<
 }
 
 /** Dokument-id, ellers stien uten signatur, ellers navnet på eieren. Siste utvei er webhook-radens id. */
-function webhookRemoteId(doc: MsWebhookDocument, ownerKind: string, bmn: string, name: string | null): string | null {
+/** Utløpstiden står i lenka (X-Amz-Date + X-Amz-Expires). */
+function presignExpired(url: string): boolean {
+  try {
+    const params = new URL(url).searchParams;
+    const signed = params.get("X-Amz-Date")?.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/);
+    const ttl = Number(params.get("X-Amz-Expires"));
+    if (!signed || !Number.isFinite(ttl) || ttl <= 0) return false;
+    const [, y, mo, d, h, mi, s] = signed.map(Number);
+    return Date.UTC(y!, mo! - 1, d!, h!, mi!, s!) + ttl * 1000 < Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function webhookRemoteId(doc: StashDoc, ownerKind: string, bmn: string, name: string | null): string | null {
   const url = doc.documentUrl?.trim();
   if (!url) return null;
-  return documentIdFromUrl(url) ?? stableUrlId(url) ?? (name ? `name:${ownerKind}:${bmn}:${name}` : `wh:${doc.id}`);
+  return documentIdFromUrl(url) ?? stableUrlId(url) ?? (name ? `name:${ownerKind}:${bmn}:${name}` : doc.id != null ? `wh:${doc.id}` : null);
+}
+
+/** Webhook-dokument fra boligmappa-ms. id er raden i pending_documents når den finnes. */
+type StashDoc = Pick<MsWebhookDocument, "boligmappaNumber" | "documentUrl" | "fileName"> & { id: number | null };
+
+interface StashLookup {
+  ownerKind(bmn: string): "building" | "unit";
+  held(kind: string, bmn: string): Promise<Map<string, HeldFile>>;
+  archive(bmn: string): Promise<ArchiveHit>;
+}
+
+function stashLookup(env: Env, orgId: string, buildingBmns: Set<string>, unitBmns: Set<string>): StashLookup {
+  const heldCache = new Map<string, Map<string, HeldFile>>();
+  const archiveCache = new Map<string, ArchiveHit>();
+  return {
+    ownerKind: (bmn) => (unitBmns.has(bmn) && !buildingBmns.has(bmn) ? "unit" : "building"),
+    async held(kind, bmn) {
+      const key = `${kind}\n${bmn}`;
+      const cached = heldCache.get(key);
+      if (cached) return cached;
+      const loaded = await filesOnOwner(env, orgId, kind, bmn);
+      heldCache.set(key, loaded);
+      return loaded;
+    },
+    async archive(bmn) {
+      const cached = archiveCache.get(bmn);
+      if (cached) return cached;
+      const loaded = await archiveOnBuilding(env, orgId, bmn);
+      archiveCache.set(bmn, loaded);
+      return loaded;
+    },
+  };
+}
+
+/** Ett webhook-dokument inn i mellomlageret. "new" betyr at det venter på nedlasting. */
+async function stashWebhookDocument(env: Env, orgId: string, doc: StashDoc, look: StashLookup): Promise<"new" | "held" | "skipped"> {
+  const bmn = doc.boligmappaNumber?.trim();
+  const filename = doc.fileName?.trim().slice(0, 200) || null;
+  const title = (filename || "Dokument fra Boligmappa").slice(0, 200);
+  const names = canonNames(filename, title);
+  if (!bmn) return "skipped";
+  // Webhook-lenka kan ikke fornyes. Fila står i dokumentlista under eget id og navn, så den kommer inn derfra.
+  if (presignExpired(doc.documentUrl)) return "skipped";
+  const ownerKind = look.ownerKind(bmn);
+  const remoteId = webhookRemoteId(doc, ownerKind, bmn, names[0] ?? null);
+  if (!remoteId) return "skipped";
+  const known = await first<{ remote_id: string }>(env.DB, `SELECT remote_id FROM bm_documents WHERE org_id = ? AND remote_id = ?`, orgId, remoteId);
+  if (known) return "held";
+  const held = await look.held(ownerKind, bmn);
+  if (names.some((name) => held.has(name))) return "held";
+  let importedId: string | null = null;
+  if (ownerKind === "building") {
+    const archive = await look.archive(bmn);
+    importedId = archive.byId.get(remoteId) ?? names.map((name) => archive.byName.get(name)).find((id) => id != null) ?? null;
+  }
+  await env.DB.prepare(
+    `INSERT INTO bm_documents (org_id, remote_id, owner_kind, owner_bmn, title, filename, category, download_url, error, imported_document_id)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?)
+     ON CONFLICT(org_id, remote_id) DO UPDATE SET imported_document_id = excluded.imported_document_id
+     WHERE imported_document_id IS NULL AND excluded.imported_document_id IS NOT NULL`,
+  )
+    .bind(orgId, remoteId, ownerKind, bmn, title, filename, doc.documentUrl, importedId)
+    .run();
+  for (const name of names) {
+    if (!held.has(name)) held.set(name, { remote_id: remoteId, imported_document_id: importedId });
+  }
+  return importedId ? "held" : "new";
 }
 
 /**
@@ -681,56 +777,8 @@ async function pullWebhookDocuments(env: Env, orgId: string, orgNr: string): Pro
     all<{ bmn: string }>(env.DB, `SELECT bmn FROM bm_buildings WHERE org_id = ?`, orgId),
     all<{ bmn: string }>(env.DB, `SELECT bmn FROM bm_units WHERE org_id = ?`, orgId),
   ]);
-  const buildingBmns = new Set(buildings.map((row) => row.bmn));
-  const unitBmns = new Set(units.map((row) => row.bmn));
-  const heldCache = new Map<string, Map<string, HeldFile>>();
-  const archiveCache = new Map<string, ArchiveHit>();
-  const heldFor = async (kind: string, ownerBmn: string) => {
-    const key = `${kind}\n${ownerBmn}`;
-    const cached = heldCache.get(key);
-    if (cached) return cached;
-    const loaded = await filesOnOwner(env, orgId, kind, ownerBmn);
-    heldCache.set(key, loaded);
-    return loaded;
-  };
-  const archiveFor = async (ownerBmn: string) => {
-    const cached = archiveCache.get(ownerBmn);
-    if (cached) return cached;
-    const loaded = await archiveOnBuilding(env, orgId, ownerBmn);
-    archiveCache.set(ownerBmn, loaded);
-    return loaded;
-  };
-
-  for (const doc of page.documents) {
-    const bmn = doc.boligmappaNumber?.trim();
-    const filename = doc.fileName?.trim().slice(0, 200) || null;
-    const title = (filename || "Dokument fra Boligmappa").slice(0, 200);
-    const names = canonNames(filename, title);
-    if (!bmn) continue;
-    const ownerKind = unitBmns.has(bmn) && !buildingBmns.has(bmn) ? "unit" : "building";
-    const remoteId = webhookRemoteId(doc, ownerKind, bmn, names[0] ?? null);
-    if (!remoteId) continue;
-    const known = await first<{ remote_id: string }>(env.DB, `SELECT remote_id FROM bm_documents WHERE org_id = ? AND remote_id = ?`, orgId, remoteId);
-    if (known) continue;
-    const held = await heldFor(ownerKind, bmn);
-    if (names.some((name) => held.has(name))) continue;
-    let importedId: string | null = null;
-    if (ownerKind === "building") {
-      const archive = await archiveFor(bmn);
-      importedId = archive.byId.get(remoteId) ?? names.map((name) => archive.byName.get(name)).find((id) => id != null) ?? null;
-    }
-    await env.DB.prepare(
-      `INSERT INTO bm_documents (org_id, remote_id, owner_kind, owner_bmn, title, filename, category, download_url, error, imported_document_id)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?)
-       ON CONFLICT(org_id, remote_id) DO UPDATE SET imported_document_id = excluded.imported_document_id
-       WHERE imported_document_id IS NULL AND excluded.imported_document_id IS NOT NULL`,
-    )
-      .bind(orgId, remoteId, ownerKind, bmn, title, filename, doc.documentUrl, importedId)
-      .run();
-    for (const name of names) {
-      if (!held.has(name)) held.set(name, { remote_id: remoteId, imported_document_id: importedId });
-    }
-  }
+  const look = stashLookup(env, orgId, new Set(buildings.map((row) => row.bmn)), new Set(units.map((row) => row.bmn)));
+  for (const doc of page.documents) await stashWebhookDocument(env, orgId, doc, look);
 
   await env.DB.prepare(
     `UPDATE bm_documents SET owner_kind = 'unit'
@@ -773,7 +821,8 @@ async function listDocumentPages(env: Env, orgId: string): Promise<ListOutcome> 
   let retryAfterMs: number | null = null;
   for (const row of fetched) {
     if (row.data && !row.error) {
-      await storeDocPage(env, orgId, row.owner, row.page, row.data.items, row.data.pageCount, row.data.total);
+      if (row.data.notFound && row.page === 1) await noteNotFound(env, orgId, row.owner);
+      else await storeDocPage(env, orgId, row.owner, row.page, row.data.items, row.data.pageCount, row.data.total);
       anyOk = true;
       continue;
     }
@@ -881,6 +930,10 @@ export async function syncChunk(env: Env, orgId: string, restart: boolean, opts:
         if (source.phase === "buildings") source.building_count = have;
         else source.unit_count = have;
         const last = pageDone({ itemCount: items.length, page: source.page, pageCount, total, have, added: have - before });
+        // Sameier står sjelden med byggene sine under org.nr i Boligmappa. Tilgangslistene fyller på.
+        if (last && source.phase === "buildings" && (await addGrantedBuildings(env, orgId, source.org_nr))) {
+          source.building_count = await countWhere(env, countSql, orgId);
+        }
         if (last) {
           source.phase = source.phase === "buildings" ? "properties" : "documents";
           source.page = 1;
@@ -993,9 +1046,9 @@ export async function boligmappaTree(env: Env, orgId: string): Promise<BmTree> {
       `SELECT bmn, building_number, name, address, postal_code, city, municipality, gnr, bnr, building_type, year_built, area_m2, estate_key FROM bm_buildings WHERE org_id = ? ORDER BY name`,
       orgId,
     ),
-    all<{ bmn: string; building_bmn: string | null; building_number: string | null; name: string; estate_key: string }>(
+    all<{ bmn: string; building_bmn: string | null; building_number: string | null; name: string; address: string | null; unit_number: string | null; estate_key: string }>(
       env.DB,
-      `SELECT bmn, building_bmn, building_number, name, estate_key FROM bm_units WHERE org_id = ? ORDER BY name`,
+      `SELECT bmn, building_bmn, building_number, name, address, unit_number, estate_key FROM bm_units WHERE org_id = ? ORDER BY unit_number, name`,
       orgId,
     ),
     all<{ owner_kind: string; owner_bmn: string; n: number }>(env.DB, `SELECT owner_kind, owner_bmn, COUNT(*) AS n FROM bm_documents WHERE org_id = ? GROUP BY owner_kind, owner_bmn`, orgId),
@@ -1010,10 +1063,16 @@ export async function boligmappaTree(env: Env, orgId: string): Promise<BmTree> {
   for (const b of buildings) if (b.building_number) byNumber.set(b.building_number, b.bmn);
 
   const unitsByBuilding = new Map<string, BmBuilding["units"]>();
-  const orphans = new Map<string, { bmn: string; name: string; documentCount: number; estate: string }[]>();
+  const orphans = new Map<string, { bmn: string; name: string; unitNumber: string | null; address: string | null; documentCount: number; estate: string }[]>();
   for (const u of units) {
     const parent = (u.building_bmn && buildings.some((b) => b.bmn === u.building_bmn) ? u.building_bmn : null) ?? (u.building_number ? byNumber.get(u.building_number) : null);
-    const node = { bmn: u.bmn, name: u.name, documentCount: docs.get(`unit:${u.bmn}`) ?? 0 };
+    const node = {
+      bmn: u.bmn,
+      name: u.unit_number ? `Boenhet ${u.unit_number}` : u.name,
+      unitNumber: u.unit_number,
+      address: u.address,
+      documentCount: docs.get(`unit:${u.bmn}`) ?? 0,
+    };
     if (parent) {
       const list = unitsByBuilding.get(parent) ?? [];
       list.push(node);
@@ -1068,6 +1127,7 @@ export async function boligmappaTree(env: Env, orgId: string): Promise<BmTree> {
       yearBuilt: b.year_built,
       documentCount: ownDocs + childDocs,
       importedBuildingId: bldByBmn.get(b.bmn) ?? null,
+      unitNumber: null,
       units: children,
     });
     estate.documents += ownDocs + childDocs;
@@ -1085,6 +1145,7 @@ export async function boligmappaTree(env: Env, orgId: string): Promise<BmTree> {
         yearBuilt: null,
         documentCount: u.documentCount,
         importedBuildingId: null,
+        unitNumber: u.unitNumber,
         units: [],
       });
       estate.documents += u.documentCount;
@@ -1159,7 +1220,9 @@ async function ensureProperty(env: Env, orgId: string, building: CacheBuilding):
   if (existing) return existing.id;
   const id = newId("prp");
   const t = now();
-  const name = building.address || (building.gnr ? `gnr. ${building.gnr} / bnr. ${building.bnr ?? "–"}` : building.name);
+  // Byggene fra Næringsmappa samles på én eiendom som heter som kunden. Forretningsadressen er ofte forvalterens, så den brukes ikke.
+  const laft = building.estate_key.startsWith(LAFT_ESTATE) ? await first<{ name: string }>(env.DB, `SELECT name FROM orgs WHERE id = ?`, orgId) : null;
+  const name = laft?.name || building.address || (building.gnr ? `gnr. ${building.gnr} / bnr. ${building.bnr ?? "–"}` : building.name);
   await insert(env.DB, "properties", {
     id,
     org_id: orgId,
@@ -1183,6 +1246,19 @@ async function ensureBuilding(env: Env, orgId: string, propertyId: string, build
   if (realBmn) {
     const existing = await first<{ id: string }>(env.DB, `SELECT id FROM buildings WHERE org_id = ? AND boligmappa_number = ?`, orgId, realBmn);
     if (existing) return { id: existing.id, created: false, skipped: null };
+    // Bygg lagt inn fra matrikkelen før Boligmappa hadde dem (typisk nye sameier) får nummeret i stedet for en kopi
+    if (building.building_number) {
+      const waiting = await first<{ id: string }>(
+        env.DB,
+        `SELECT id FROM buildings WHERE org_id = ? AND building_number = ? AND boligmappa_number IS NULL ORDER BY created_at LIMIT 1`,
+        orgId,
+        building.building_number,
+      );
+      if (waiting) {
+        await env.DB.prepare(`UPDATE buildings SET boligmappa_number = ?, updated_at = ? WHERE id = ?`).bind(realBmn, now(), waiting.id).run();
+        return { id: waiting.id, created: false, skipped: null };
+      }
+    }
   }
   try {
     await assertCanAddBuilding(env, orgId);
@@ -1576,8 +1652,12 @@ async function refreshOwnerLinks(env: Env, orgId: string, owner: { kind: "buildi
 
 /** Utløpte lenker får ny adresse fra lista. Etter nok forsøk blir de liggende, så hentingen ikke går i ring. */
 async function refreshStaleDownloads(env: Env, orgId: string, docs: PendingDoc[]): Promise<{ retryAfterMs: number | null }> {
+  // Webhook-kopier får aldri ny lenke fra lista, og fila ligger der under eget id. Raden er da bare en død kopi.
+  for (const doc of docs.filter((row) => isStashId(row.remote_id))) {
+    await env.DB.prepare(`DELETE FROM bm_documents WHERE org_id = ? AND remote_id = ? AND imported_document_id IS NULL`).bind(orgId, doc.remote_id).run();
+  }
   const owners: { kind: "building" | "unit"; bmn: string; docs: PendingDoc[] }[] = [];
-  for (const doc of docs) {
+  for (const doc of docs.filter((row) => !isStashId(row.remote_id))) {
     const kind = doc.owner_kind === "unit" ? "unit" : "building";
     let owner = owners.find((row) => row.kind === kind && row.bmn === doc.owner_bmn);
     if (!owner) {
@@ -1742,12 +1822,107 @@ async function importedCounts(env: Env, orgId: string): Promise<{ buildings: num
   return { buildings: b?.n ?? 0, documents: d?.n ?? 0 };
 }
 
+/** Bygg fra Næringsmappa som Boligmappa ikke viser under org.nr. Dokumentene finnes likevel per byggnummer. */
+export const LAFT_ESTATE = "laft:";
+
+export interface LaftBuilding {
+  bmn: string;
+  buildingNumber: string | null;
+}
+
+/**
+ * Legger inn byggene fra Næringsmappa som mangler i lista fra Boligmappa. De samles på én eiendom per kunde.
+ * Adressen står tom, så fillStreetNumbers kan slå den opp fra bygningsnummeret og gi bygget gatenavn.
+ */
+export async function addLaftBuildings(env: Env, orgId: string, orgNr: string, buildings: LaftBuilding[]): Promise<number> {
+  const unique = new Map<string, string | null>();
+  for (const building of buildings) {
+    const bmn = building.bmn?.trim();
+    if (!bmn) continue;
+    const number = building.buildingNumber?.trim() || null;
+    if (!unique.has(bmn) || (!unique.get(bmn) && number)) unique.set(bmn, number);
+  }
+  if (unique.size === 0) return 0;
+  const rows = [...unique].map(([bmn, number]) => ({ bmn, number, name: `Bygg ${number ?? bmn}` }));
+  const res = await env.DB.prepare(
+    `INSERT INTO bm_buildings (org_id, bmn, building_number, name, estate_key, docs_fetched_at)
+     SELECT ?1, json_extract(j.value, '$.bmn'), json_extract(j.value, '$.number'), json_extract(j.value, '$.name'), ?2, NULL
+       FROM json_each(?3) j
+      WHERE NOT EXISTS (SELECT 1 FROM bm_units u WHERE u.org_id = ?1 AND u.bmn = json_extract(j.value, '$.bmn'))
+     ON CONFLICT(org_id, bmn) DO NOTHING`,
+  )
+    .bind(orgId, `${LAFT_ESTATE}${orgNr}`, JSON.stringify(rows))
+    .run();
+  return res.meta.changes ?? 0;
+}
+
+/**
+ * Byggene org.nr har fått tilgang til i boligmappa-ms (sameier, tilgangslister fra Boligmappa).
+ * Bygg som bare nås via en annen virksomhet med samme direktør, tas ikke med. null betyr at boligmappa-ms ikke svarte.
+ */
+export async function grantedLaftBuildings(env: Env, orgNr: string): Promise<LaftBuilding[] | null> {
+  const granted = await fetchGrantedBuildings(env, orgNr);
+  if (!granted) return null;
+  return granted
+    .filter((b) => b.boligmappaNumber && (b.ownerOrgNr === orgNr || b.sources.includes("custom-grant")))
+    .map((b) => ({ bmn: b.boligmappaNumber!, buildingNumber: b.buildingNumber }));
+}
+
+/**
+ * Legger inn byggene Boligmappa ikke viser under org.nr: tilgangslistene i boligmappa-ms, byggene kunden hadde
+ * i Næringsmappa, og bygg som har fått Boligmappa-nummer for hånd på eiendommen deres.
+ * En ny henting tømmer lista først, så dette kjøres hver gang. Returnerer antall nye, eller null når boligmappa-ms ikke svarte.
+ */
+export async function addGrantedBuildings(env: Env, orgId: string, orgNr: string): Promise<number | null> {
+  const [granted, known] = await Promise.all([
+    grantedLaftBuildings(env, orgNr),
+    all<{ bmn: string | number; building_number: string | number | null }>(
+      env.DB,
+      `SELECT b.boligmappa_number AS bmn, b.building_number FROM buildings b JOIN properties p ON p.id = b.property_id
+        WHERE b.org_id = ?1 AND b.boligmappa_number IS NOT NULL AND p.boligmappa_key = ?2
+       UNION
+       SELECT json_extract(j.value, '$.boligmappaNumber'), json_extract(j.value, '$.buildingNumber')
+         FROM legacy_customers l, json_each(l.buildings) j
+        WHERE l.org_nr = ?3 AND json_extract(j.value, '$.boligmappaNumber') IS NOT NULL`,
+      orgId,
+      `${LAFT_ESTATE}${orgNr}`,
+      orgNr,
+    ),
+  ]);
+  const buildings = [
+    ...(granted ?? []),
+    ...known.map((b) => ({ bmn: String(b.bmn), buildingNumber: b.building_number != null ? String(b.building_number) : null })),
+  ];
+  const added = buildings.length ? await addLaftBuildings(env, orgId, orgNr, buildings) : 0;
+  if (!granted) return added || null;
+  await env.DB.prepare(`UPDATE bm_sources SET grants_checked_at = ? WHERE org_id = ?`).bind(now(), orgId).run();
+  return added;
+}
+
+/** Nye bygg der den første hentingen er ferdig. Sjekken lister dokumentene deres og laster dem ned. */
+export async function fetchAddedBuildings(env: Env, orgId: string, actor: BmActor): Promise<boolean> {
+  const res = await env.DB.prepare(
+    `UPDATE bm_sources SET status = 'syncing', phase = 'documents', page = 1, error = NULL, fail_count = 0, retry_at = NULL, updated_at = ?
+     WHERE org_id = ? AND auto_import = 0 AND ${TRANSFER_DONE_SQL} AND status = 'ready'`,
+  )
+    .bind(now(), orgId)
+    .run();
+  if (!res.meta.changes) return false;
+  if (await enqueue(env, { kind: "watch", orgId, actor, steps: 0, refresh: false })) return true;
+  await restoreSettledWatch(env, orgId);
+  return false;
+}
+
 /** Bygg og løse boenheter som kan tas inn, med det som allerede ligger i porteføljen først */
 async function importableBmns(env: Env, orgId: string): Promise<{ picks: string[]; overQuota: number; limit: number }> {
+  // Bygg fra tilgangslistene uten adresse og uten dokumenter ville blitt tomme bygg uten navn. Med adresse tas de inn,
+  // så kunden ser bygget og at vi venter på dokumentene fra Boligmappa.
   const buildings = await all<{ bmn: string; imported: number }>(
     env.DB,
     `SELECT b.bmn, EXISTS (SELECT 1 FROM buildings x WHERE x.org_id = b.org_id AND x.boligmappa_number = b.bmn) AS imported
-     FROM bm_buildings b WHERE b.org_id = ? ORDER BY b.name`,
+     FROM bm_buildings b WHERE b.org_id = ? AND (b.estate_key NOT LIKE '${LAFT_ESTATE}%' OR b.address IS NOT NULL OR EXISTS (
+       SELECT 1 FROM bm_documents d WHERE d.org_id = b.org_id AND d.owner_kind = 'building' AND d.owner_bmn = b.bmn
+     )) ORDER BY b.name`,
     orgId,
   );
   const looseUnits = await all<{ bmn: string }>(
@@ -1871,7 +2046,16 @@ const MAX_CHAIN = 500;
 interface TransferSource extends SourceRow {
   auto_import: number;
   transfer_mail_at: number | null;
+  notify_watermark: number | null;
+  watch_at: number | null;
 }
+
+/** Den første overføringen er ferdig. Uten eier sendes ingen e-post, men vannmerket settes likevel. */
+function transferDone(source: TransferSource | null): boolean {
+  return Boolean(source && (source.transfer_mail_at || source.notify_watermark));
+}
+
+const TRANSFER_DONE_SQL = `(transfer_mail_at IS NOT NULL OR notify_watermark IS NOT NULL)`;
 
 function transferActor(row: { user_id: string | null; name: string | null; email: string | null }): BmActor {
   return row.user_id
@@ -1989,6 +2173,166 @@ export async function transferStatus(env: Env, orgId: string): Promise<TransferS
   return { ...base, active, stage: "documents" };
 }
 
+interface BuildingLink {
+  id: string;
+  name: string;
+  bmn: string | null;
+  building_number: string | null;
+}
+
+async function buildingLink(env: Env, orgId: string, buildingId: string): Promise<BuildingLink> {
+  const row = await first<BuildingLink>(
+    env.DB,
+    `SELECT id, name, NULLIF(TRIM(boligmappa_number), '') AS bmn, building_number FROM buildings WHERE org_id = ? AND id = ?`,
+    orgId,
+    buildingId,
+  );
+  if (!row) throw new ApiError(404, "Bygget finnes ikke");
+  return row;
+}
+
+/** Dokumentlistene for bygget: bygget selv og boenhetene som hører til det. */
+async function buildingListRows(env: Env, orgId: string, bmn: string) {
+  const own = await first<{ building_number: string | null; docs_fetched_at: number | null; docs_error: string | null }>(
+    env.DB,
+    `SELECT building_number, docs_fetched_at, docs_error FROM bm_buildings WHERE org_id = ? AND bmn = ?`,
+    orgId,
+    bmn,
+  );
+  const units = await all<{ bmn: string; docs_fetched_at: number | null; docs_error: string | null }>(
+    env.DB,
+    `SELECT bmn, docs_fetched_at, docs_error FROM bm_units WHERE org_id = ? AND (bmn = ? OR building_bmn = ? OR (building_number IS NOT NULL AND building_number = ?))`,
+    orgId,
+    bmn,
+    bmn,
+    own?.building_number ?? null,
+  );
+  return { own, units };
+}
+
+/** Hva som skjer med dokumentene fra Boligmappa for ett bygg. Gjør ingen arbeid, så siden kan spørre ofte. */
+export async function buildingBoligmappaStatus(env: Env, orgId: string, buildingId: string): Promise<BmBuildingStatus> {
+  const building = await buildingLink(env, orgId, buildingId);
+  const base: BmBuildingStatus = {
+    linked: Boolean(building.bmn),
+    bmn: building.bmn,
+    state: "off",
+    listed: 0,
+    imported: 0,
+    pending: 0,
+    failed: 0,
+    checkedAt: null,
+    nextCheckAt: null,
+    retryInMs: null,
+    problem: null,
+  };
+  if (!building.bmn || !boligmappaConfigured(env)) return base;
+  const source = await transferSourceOf(env, orgId);
+  if (!source) return base;
+  const bmn = building.bmn;
+  const { own, units } = await buildingListRows(env, orgId, bmn);
+  const [docs, archived] = await Promise.all([
+    first<{ listed: number; pending: number | null; failed: number | null }>(
+      env.DB,
+      `SELECT COUNT(*) AS listed,
+              SUM(CASE WHEN imported_document_id IS NULL AND error IS NULL THEN 1 ELSE 0 END) AS pending,
+              SUM(CASE WHEN imported_document_id IS NULL AND error IS NOT NULL THEN 1 ELSE 0 END) AS failed
+         FROM bm_documents d
+        WHERE d.org_id = ?1 AND (
+          (d.owner_kind = 'building' AND d.owner_bmn = ?2)
+          OR (d.owner_kind = 'unit' AND d.owner_bmn IN (
+            SELECT u.bmn FROM bm_units u WHERE u.org_id = ?1 AND (u.bmn = ?2 OR u.building_bmn = ?2 OR (u.building_number IS NOT NULL AND u.building_number = ?3))
+          ))
+        )`,
+      orgId,
+      bmn,
+      own?.building_number ?? null,
+    ),
+    first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM documents WHERE org_id = ? AND building_id = ? AND boligmappa_id IS NOT NULL`, orgId, buildingId),
+  ]);
+  const t = now();
+  const rows = [...(own ? [own] : []), ...units];
+  const imported = archived?.n ?? 0;
+  const pending = docs?.pending ?? 0;
+  const status: BmBuildingStatus = {
+    ...base,
+    listed: Math.max(docs?.listed ?? 0, imported),
+    imported,
+    pending,
+    failed: docs?.failed ?? 0,
+    checkedAt: rows.reduce<number | null>((latest, row) => (row.docs_fetched_at && row.docs_fetched_at > (latest ?? 0) ? row.docs_fetched_at : latest), null),
+    nextCheckAt: !source.auto_import && source.watch_at && source.watch_at > t ? source.watch_at : null,
+    retryInMs: source.retry_at && source.retry_at > t ? source.retry_at - t : null,
+  };
+  const slow = source.status === "syncing" && Boolean(source.error) && status.retryInMs != null;
+
+  if (rows.length === 0) {
+    if (source.status !== "ready") return { ...status, state: slow ? "waiting" : "listing", problem: slow ? source.error : null };
+    return { ...status, state: "missing", problem: "Bygget står ikke i Boligmappa-listen til organisasjonen" };
+  }
+  if (source.status === "error") return { ...status, state: "waiting", problem: source.error, retryInMs: null };
+  const open = rows.filter((row) => !row.docs_fetched_at);
+  if (open.length > 0) {
+    const trouble = open.find((row) => row.docs_error)?.docs_error ?? null;
+    if (slow || trouble) return { ...status, state: "waiting", problem: trouble ?? source.error };
+    return { ...status, state: "listing" };
+  }
+  if (pending > 0) return { ...status, state: slow ? "waiting" : "copying", problem: slow ? source.error : null };
+  if (status.listed === 0) {
+    const problem = rows.find((row) => row.docs_error)?.docs_error ?? null;
+    return { ...status, state: problem ? "missing" : "empty", problem };
+  }
+  return { ...status, state: "done" };
+}
+
+/**
+ * Brukeren ba om en ny sjekk av ett bygg. Lista åpnes på nytt, feilede filer får nye forsøk,
+ * og jobben går i køen. Den daglige sjekken bruker samme løype, så nye filer varsles som vanlig.
+ */
+export async function checkBuildingNow(
+  env: Env,
+  orgId: string,
+  buildingId: string,
+  actor: BmActor,
+  ctx: { waitUntil(promise: Promise<unknown>): void },
+): Promise<BmBuildingStatus> {
+  if (!boligmappaConfigured(env)) throw new ApiError(503, "Boligmappa er ikke konfigurert på serveren");
+  const building = await buildingLink(env, orgId, buildingId);
+  if (!building.bmn) throw new ApiError(400, "Bygget er ikke koblet til Boligmappa");
+  const source = await transferSourceOf(env, orgId);
+  if (!source) throw new ApiError(400, "Organisasjonen er ikke koblet til Boligmappa");
+  const bmn = building.bmn;
+  const { own, units } = await buildingListRows(env, orgId, bmn);
+  if (!own && units.length === 0) await addLaftBuildings(env, orgId, source.org_nr, [{ bmn, buildingNumber: building.building_number }]);
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE bm_buildings SET docs_fetched_at = NULL, docs_page = 0, docs_attempts = 0, docs_error = NULL WHERE org_id = ? AND bmn = ?`).bind(orgId, bmn),
+    env.DB.prepare(
+      `UPDATE bm_units SET docs_fetched_at = NULL, docs_page = 0, docs_attempts = 0, docs_error = NULL
+        WHERE org_id = ? AND (bmn = ? OR building_bmn = ? OR (building_number IS NOT NULL AND building_number = ?))`,
+    ).bind(orgId, bmn, bmn, own?.building_number ?? null),
+    // Står hentingen midt i bygg- eller boenhetslistene, tar den dokumentlistene etterpå
+    env.DB.prepare(
+      `UPDATE bm_sources SET status = 'syncing', phase = 'documents', page = 1, error = NULL, fail_count = 0, retry_at = NULL, updated_at = ?
+        WHERE org_id = ? AND (status != 'syncing' OR phase = 'documents')`,
+    ).bind(t, orgId),
+  ]);
+  await reviveFailedDownloads(env, orgId, [bmn]);
+  await logActivity(env, { orgId, actor, action: "boligmappa.checked", entityType: "building", entityId: building.id, summary: `Sjekket Boligmappa på nytt for ${building.name}` });
+
+  if (!source.auto_import) {
+    if (transferDone(source)) {
+      await holdWatch(env, orgId);
+      const job: Extract<BoligmappaJob, { kind: "watch" }> = { kind: "watch", orgId, actor, steps: 0, refresh: false };
+      if (!(await enqueue(env, job))) ctx.waitUntil(runWatchJob(env, job, ctx).catch((err) => console.error("Sjekk av bygg i Boligmappa feilet", orgId, err)));
+    } else {
+      const job: Extract<BoligmappaJob, { kind: "import" }> = { kind: "import", orgId, actor, bmns: [bmn], steps: 0, refresh: false };
+      if (!(await enqueue(env, job))) ctx.waitUntil(runImportJob(env, job, ctx).catch((err) => console.error("Sjekk av bygg i Boligmappa feilet", orgId, err)));
+    }
+  }
+  return buildingBoligmappaStatus(env, orgId, buildingId);
+}
+
 function brandFromId(id: string | null): (typeof BRANDS)[BrandId] {
   if (id === "naeringsmappa" || id === "sameie") return BRANDS[id];
   return BRANDS.plank;
@@ -2004,13 +2348,21 @@ async function notifyTransfer(env: Env, orgId: string, actor: BmActor, stopped: 
   );
   const counts = await importedCounts(env, orgId);
   const failed = await first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM bm_documents WHERE org_id = ? AND imported_document_id IS NULL AND error IS NOT NULL`, orgId);
+  const found = await countWhere(env, `SELECT COUNT(*) AS n FROM bm_buildings WHERE org_id = ?`, orgId);
   const { overQuota, limit } = await importableBmns(env, orgId);
   const quotaNote = overQuota > 0 ? `${overQuota} bygg venter fordi abonnementet dekker ${limit} bygg.` : null;
   const failedCount = failed?.n ?? 0;
-  const empty = counts.buildings === 0 && !stopped;
+  const empty = counts.buildings === 0 && found === 0 && !stopped;
   const missed = !stopped && !empty && counts.documents === 0 && failedCount > 0;
   const halted = stopped || missed;
-  const summary = halted ? "Hentingen fra Boligmappa fikk ikke inn dokumentene" : empty ? "Boligmappa hadde ingen bygg" : `Overførte ${counts.documents} dokumenter fra Boligmappa`;
+  const waiting = !halted && !empty && counts.documents === 0;
+  const summary = halted
+    ? "Hentingen fra Boligmappa fikk ikke inn dokumentene"
+    : empty
+      ? "Boligmappa hadde ingen bygg"
+      : waiting
+        ? "Boligmappa har ikke gitt oss dokumenter på byggene ennå"
+        : `Overførte ${counts.documents} dokumenter fra Boligmappa`;
   if (!emailConfigured(env) || owners.length === 0 || !org) {
     await logActivity(env, { orgId, actor, action: halted ? "boligmappa.stopped" : "boligmappa.transferred", summary });
     return;
@@ -2019,7 +2371,7 @@ async function notifyTransfer(env: Env, orgId: string, actor: BmActor, stopped: 
   if (!claimed.meta.changes) return;
   try {
     const brand = brandFromId(org.brand);
-    const url = `${brandOrigin(env, org.brand)}/o/${orgId}${halted || empty ? "" : "/documents"}`;
+    const url = `${brandOrigin(env, org.brand)}/o/${orgId}${halted || empty || waiting ? "" : "/documents"}`;
     const mail = boligmappaReadyEmail({
       brand: brand.name,
       orgName: org.name,
@@ -2028,6 +2380,7 @@ async function notifyTransfer(env: Env, orgId: string, actor: BmActor, stopped: 
       failed: failedCount,
       empty,
       stopped,
+      found,
       quotaNote,
       url,
     });
@@ -2141,11 +2494,10 @@ async function runTransferStep(env: Env, job: Extract<BoligmappaJob, { kind: "tr
 async function finishTransfer(env: Env, job: Extract<BoligmappaJob, { kind: "transfer" }>): Promise<void> {
   await notifyTransfer(env, job.orgId, job.actor, false);
   const t = now();
-  const listen = await hasBmListener(env, job.orgId);
   await env.DB.prepare(
     `UPDATE bm_sources SET auto_import = 0, notify_watermark = COALESCE(notify_watermark, ?), watch_at = ?, updated_at = ? WHERE org_id = ?`,
   )
-    .bind(t, listen ? t + WATCH_INTERVAL_MS : null, t, job.orgId)
+    .bind(t, t + WATCH_INTERVAL_MS, t, job.orgId)
     .run();
   await enqueue(env, { kind: "drain", orgId: job.orgId, steps: 0 });
 }
@@ -2161,28 +2513,22 @@ async function runTransferJob(env: Env, job: Extract<BoligmappaJob, { kind: "tra
   if (!queued) await enableAutoImport(env, job.orgId);
 }
 
-async function hasBmListener(env: Env, orgId: string): Promise<boolean> {
-  const row = await first<{ x: number }>(env.DB, `SELECT 1 AS x FROM memberships WHERE org_id = ? AND bm_notify = 1 LIMIT 1`, orgId);
-  return Boolean(row);
-}
-
-/** Neste sjekk etter nye dokumenter. Uten noen som har sagt ja, blir den ikke stående. */
+/** Neste sjekk etter nye dokumenter. Alle får den. E-posten går bare til dem som har sagt ja. */
 async function armWatch(env: Env, orgId: string, when: number): Promise<void> {
-  const listen = await hasBmListener(env, orgId);
-  await env.DB.prepare(`UPDATE bm_sources SET watch_at = ? WHERE org_id = ?`).bind(listen ? when : null, orgId).run();
+  await env.DB.prepare(`UPDATE bm_sources SET watch_at = ? WHERE org_id = ?`).bind(when, orgId).run();
 }
 
-/** Holder leien mens sjekken går. Er valget skrudd av, lar vi være. */
+/** Holder leien mens sjekken går, så cron ikke starter en ny oppå den. */
 async function holdWatch(env: Env, orgId: string): Promise<void> {
   const until = now() + WATCH_LEASE_MS;
-  await env.DB.prepare(`UPDATE bm_sources SET watch_at = ?, updated_at = ? WHERE org_id = ? AND watch_at IS NOT NULL`).bind(until, now(), orgId).run();
+  await env.DB.prepare(`UPDATE bm_sources SET watch_at = ?, updated_at = ? WHERE org_id = ?`).bind(until, now(), orgId).run();
 }
 
 /** En feilet sjekk skal ikke se ut som den første hentingen stoppet. */
 async function restoreSettledWatch(env: Env, orgId: string): Promise<boolean> {
   const res = await env.DB.prepare(
     `UPDATE bm_sources SET status = 'ready', phase = 'done', error = NULL, fail_count = 0, retry_at = NULL, updated_at = ?
-     WHERE org_id = ? AND transfer_mail_at IS NOT NULL AND auto_import = 0`,
+     WHERE org_id = ? AND ${TRANSFER_DONE_SQL} AND auto_import = 0`,
   )
     .bind(now(), orgId)
     .run();
@@ -2192,10 +2538,7 @@ async function restoreSettledWatch(env: Env, orgId: string): Promise<boolean> {
 /** Lagrer valget, og setter i gang en sjekk når den første overføringen allerede er ferdig. */
 export async function setBoligmappaNotify(env: Env, orgId: string, userId: string, on: boolean): Promise<void> {
   await env.DB.prepare(`UPDATE memberships SET bm_notify = ? WHERE org_id = ? AND user_id = ?`).bind(on ? 1 : 0, orgId, userId).run();
-  if (!on) {
-    if (!(await hasBmListener(env, orgId))) await env.DB.prepare(`UPDATE bm_sources SET watch_at = NULL WHERE org_id = ?`).bind(orgId).run();
-    return;
-  }
+  if (!on) return;
   const t = now();
   // Ferdig overføring, også der den gamle e-posten aldri ble stemplet. Vannmerket
   // settes nå, så dokumentene som allerede ligger inne ikke blir et varsel.
@@ -2232,7 +2575,11 @@ async function notifyNewDocuments(env: Env, orgId: string, actor: BmActor): Prom
     orgId,
     now(),
   );
-  if (!org || people.length === 0 || !emailConfigured(env)) return;
+  if (!org || people.length === 0 || !emailConfigured(env)) {
+    // Ingen skal ha e-post. Vannmerket flyttes, så den som slår på varsel senere ikke får alt som kom før.
+    await env.DB.prepare(`UPDATE bm_sources SET notify_watermark = ? WHERE org_id = ? AND COALESCE(notify_watermark, 0) = ?`).bind(now(), orgId, watermark).run();
+    return;
+  }
   const titles = await all<{ title: string }>(
     env.DB,
     `SELECT title FROM documents WHERE org_id = ? AND boligmappa_id IS NOT NULL AND created_at > ? ORDER BY created_at DESC LIMIT 8`,
@@ -2284,7 +2631,7 @@ async function runWatchStep(env: Env, job: Extract<BoligmappaJob, { kind: "watch
     return null;
   }
   const source = await transferSourceOf(env, job.orgId);
-  if (!source?.transfer_mail_at || source.auto_import) return null;
+  if (!source || !transferDone(source) || source.auto_import) return null;
   await holdWatch(env, job.orgId);
 
   const next = (delayMs: number): WatchFollow => ({ job: { ...job, refresh: false, steps: job.steps + 1 }, delayMs });
@@ -2361,28 +2708,35 @@ export async function runAutoImports(env: Env, ctx: { waitUntil(promise: Promise
   }
 }
 
-/** Cron: én organisasjon av gangen, bare der noen har bedt om varsel og den første overføringen er ferdig. */
+/**
+ * Daglig sjekk etter nye bygg og dokumenter for alle der den første overføringen er ferdig. Uten watch_at er den på tur nå.
+ * Hver cron-kjøring tar noen få, så Boligmappa ikke får alt på én gang.
+ */
+const WATCHES_PER_CRON = 4;
+
 export async function runBoligmappaWatches(env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
   if (!boligmappaConfigured(env)) return;
   const due = now();
   const rows = await all<{ org_id: string; user_id: string | null; name: string | null; email: string | null }>(
     env.DB,
     `SELECT s.org_id, u.id AS user_id, u.name, u.email FROM bm_sources s
+     JOIN orgs o ON o.id = s.org_id AND o.suspended_at IS NULL
      LEFT JOIN memberships m ON m.org_id = s.org_id AND m.role = 'owner'
      LEFT JOIN users u ON u.id = m.user_id
-     WHERE s.watch_at IS NOT NULL AND s.watch_at <= ?
+     WHERE (s.watch_at IS NULL OR s.watch_at <= ?)
        AND s.auto_import = 0
-       AND s.transfer_mail_at IS NOT NULL
+       AND (s.transfer_mail_at IS NOT NULL OR s.notify_watermark IS NOT NULL)
        AND s.status != 'error'
        AND (s.status = 'ready' OR s.updated_at <= ?)
-       AND EXISTS (SELECT 1 FROM memberships n WHERE n.org_id = s.org_id AND n.bm_notify = 1)
-     GROUP BY s.org_id ORDER BY s.watch_at LIMIT 1`,
+     GROUP BY s.org_id ORDER BY s.watch_at LIMIT ${WATCHES_PER_CRON}`,
     due,
     due - TRANSFER_STALE_MS,
   );
+  const deadline = Date.now() + CRON_BUDGET_MS;
   for (const row of rows) {
+    if (!env.BOLIGMAPPA_QUEUE && Date.now() >= deadline) break;
     const lease = now() + WATCH_LEASE_MS;
-    const claimed = await env.DB.prepare(`UPDATE bm_sources SET watch_at = ? WHERE org_id = ? AND watch_at <= ?`).bind(lease, row.org_id, due).run();
+    const claimed = await env.DB.prepare(`UPDATE bm_sources SET watch_at = ? WHERE org_id = ? AND (watch_at IS NULL OR watch_at <= ?)`).bind(lease, row.org_id, due).run();
     if (!claimed.meta.changes) continue;
     const source = await transferSourceOf(env, row.org_id);
     if (!source) continue;
@@ -2403,7 +2757,6 @@ export async function runBoligmappaWatches(env: Env, ctx: { waitUntil(promise: P
       if (!queued) await env.DB.prepare(`UPDATE bm_sources SET watch_at = ? WHERE org_id = ?`).bind(now(), row.org_id).run();
       continue;
     }
-    const deadline = Date.now() + CRON_BUDGET_MS;
     let current = job;
     for (let i = 0; i < CRON_STEPS_PER_ORG && Date.now() < deadline; i++) {
       try {
@@ -2425,7 +2778,8 @@ export type BoligmappaJob =
   | { kind: "import"; orgId: string; actor: BmActor; bmns: string[]; steps: number; refresh: boolean }
   | { kind: "drain"; orgId: string; steps: number }
   | { kind: "transfer"; orgId: string; actor: BmActor; steps: number; refresh: boolean }
-  | { kind: "watch"; orgId: string; actor: BmActor; steps: number; refresh: boolean };
+  | { kind: "watch"; orgId: string; actor: BmActor; steps: number; refresh: boolean }
+  | { kind: "hook"; orgId: string; steps: number };
 
 /** Dokumentlistene merkes ferdige selv om en kort side skjulte resten. Gå gjennom dem på nytt uten å slette det som er lagret. */
 async function reopenDocumentLists(env: Env, orgId: string): Promise<void> {
@@ -2514,7 +2868,7 @@ async function runSyncJob(env: Env, job: Extract<BoligmappaJob, { kind: "sync" }
   }
 }
 
-async function runImportJob(env: Env, job: Extract<BoligmappaJob, { kind: "import" }>, ctx: ExecutionContext): Promise<void> {
+async function runImportJob(env: Env, job: Extract<BoligmappaJob, { kind: "import" }>, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
   const wall = Date.now() + QUEUE_WALL_MS;
   let current = job;
   for (let round = 0; round < QUEUE_ROUNDS; round++) {
@@ -2571,16 +2925,197 @@ async function runImportJob(env: Env, job: Extract<BoligmappaJob, { kind: "impor
   }
 }
 
+/** En bunke webhooks fra Boligmappa blir én jobb per organisasjon. */
+const HOOK_DELAY_MS = 30_000;
+/** hook_at eldre enn dette betyr at jobben aldri kom fram, og neste webhook legger en ny. */
+const HOOK_LEASE_MS = 15 * 60_000;
+const HOOK_ACTOR: BmActor = { type: "agent", id: "boligmappa", name: "Boligmappa" };
+
+export interface HookDocument {
+  orgNr: string;
+  boligmappaNumber: string;
+  documentUrl: string;
+  fileName: string | null;
+  pendingId: number | null;
+}
+
+export interface HookDelivery {
+  orgId: string;
+  status: "new" | "held" | "skipped" | "unknown";
+}
+
+/**
+ * boligmappa-ms sender webhook-dokumenter hit med en gang de kommer. Organisasjoner med samme org.nr
+ * får fila når bygget eller boenheten står i Boligmappa-lista deres.
+ */
+export async function receiveHookDocument(env: Env, doc: HookDocument): Promise<HookDelivery[]> {
+  const orgNr = doc.orgNr.replace(/\D/g, "");
+  const bmn = doc.boligmappaNumber.trim();
+  if (!orgNr || !bmn) return [];
+  const orgs = await all<{ id: string }>(
+    env.DB,
+    `SELECT o.id FROM orgs o JOIN bm_sources s ON s.org_id = o.id WHERE o.org_nr = ? AND o.suspended_at IS NULL`,
+    orgNr,
+  );
+  const out: HookDelivery[] = [];
+  for (const org of orgs) {
+    const [building, unit] = await Promise.all([
+      first<{ x: number }>(env.DB, `SELECT 1 AS x FROM bm_buildings WHERE org_id = ? AND bmn = ?`, org.id, bmn),
+      first<{ x: number }>(env.DB, `SELECT 1 AS x FROM bm_units WHERE org_id = ? AND bmn = ?`, org.id, bmn),
+    ]);
+    // Et ukjent nummer ville stått som ventende for alltid. Fila kommer med lista når bygget dukker opp der.
+    if (!building && !unit) {
+      out.push({ orgId: org.id, status: "unknown" });
+      continue;
+    }
+    const look = stashLookup(env, org.id, new Set(building ? [bmn] : []), new Set(unit ? [bmn] : []));
+    const status = await stashWebhookDocument(env, org.id, { id: doc.pendingId, boligmappaNumber: bmn, documentUrl: doc.documentUrl, fileName: doc.fileName }, look);
+    if (status === "new") await scheduleHookImport(env, org.id);
+    out.push({ orgId: org.id, status });
+  }
+  return out;
+}
+
+async function scheduleHookImport(env: Env, orgId: string): Promise<void> {
+  if (!env.BOLIGMAPPA_QUEUE) return;
+  const t = now();
+  const claimed = await env.DB.prepare(`UPDATE bm_sources SET hook_at = ? WHERE org_id = ? AND (hook_at IS NULL OR hook_at < ?)`)
+    .bind(t, orgId, t - HOOK_LEASE_MS)
+    .run();
+  if (!claimed.meta.changes) return;
+  if (!(await enqueue(env, { kind: "hook", orgId, steps: 0 }, HOOK_DELAY_MS))) {
+    await env.DB.prepare(`UPDATE bm_sources SET hook_at = NULL WHERE org_id = ?`).bind(orgId).run();
+  }
+}
+
+/** Bygg i porteføljen med ventende dokumenter. Bygg kunden ikke har tatt inn, blir stående. */
+async function portfolioPicks(env: Env, orgId: string): Promise<string[]> {
+  const owners = await all<{ owner_kind: string; owner_bmn: string }>(
+    env.DB,
+    `SELECT DISTINCT owner_kind, owner_bmn FROM bm_documents WHERE org_id = ? AND imported_document_id IS NULL AND error IS NULL LIMIT 500`,
+    orgId,
+  );
+  if (owners.length === 0) return [];
+  const [buildings, units, properties] = await Promise.all([
+    all<{ bmn: string }>(env.DB, `SELECT boligmappa_number AS bmn FROM buildings WHERE org_id = ? AND boligmappa_number IS NOT NULL`, orgId),
+    all<{ bmn: string; estate_key: string; parent: string | null }>(
+      env.DB,
+      `SELECT u.bmn, u.estate_key, (
+         SELECT b.bmn FROM bm_buildings b WHERE b.org_id = u.org_id AND (b.bmn = u.building_bmn OR (u.building_number IS NOT NULL AND b.building_number = u.building_number)) LIMIT 1
+       ) AS parent
+       FROM bm_units u WHERE u.org_id = ? AND u.bmn IN (
+         SELECT owner_bmn FROM bm_documents WHERE org_id = ? AND owner_kind = 'unit' AND imported_document_id IS NULL AND error IS NULL
+       )`,
+      orgId,
+      orgId,
+    ),
+    all<{ key: string }>(env.DB, `SELECT boligmappa_key AS key FROM properties WHERE org_id = ? AND boligmappa_key IS NOT NULL`, orgId),
+  ]);
+  const placed = new Set(buildings.map((row) => row.bmn));
+  const keys = new Set(properties.map((row) => row.key));
+  const unitRows = new Map(units.map((row) => [row.bmn, row]));
+  const picks = new Set<string>();
+  for (const owner of owners) {
+    if (owner.owner_kind === "building") {
+      if (placed.has(owner.owner_bmn)) picks.add(owner.owner_bmn);
+      continue;
+    }
+    const unit = unitRows.get(owner.owner_bmn);
+    if (!unit) continue;
+    if (unit.parent) {
+      if (placed.has(unit.parent)) picks.add(unit.parent);
+    } else if (keys.has(unit.estate_key)) {
+      picks.add(`unit:${unit.bmn}`);
+    }
+  }
+  return [...picks].slice(0, 200);
+}
+
+/** Laster ned webhook-dokumentene. Går den første hentingen eller en sjekk, tar den dem selv. */
+async function runHookJob(env: Env, job: Extract<BoligmappaJob, { kind: "hook" }>, ctx: ExecutionContext): Promise<void> {
+  await env.DB.prepare(`UPDATE bm_sources SET hook_at = NULL WHERE org_id = ?`).bind(job.orgId).run();
+  const source = await transferSourceOf(env, job.orgId);
+  if (!source || source.auto_import || source.status !== "ready") return;
+  const picks = await portfolioPicks(env, job.orgId);
+  if (picks.length === 0) return;
+  await runImportJob(env, { kind: "import", orgId: job.orgId, actor: HOOK_ACTOR, bmns: picks, steps: job.steps, refresh: false }, ctx);
+}
+
+/** Køen tar én melding om gangen, så en levende kjede kan vente lenge på tur når mange organisasjoner hentes samtidig. */
+const DRAIN_STALL_MS = 60 * 60 * 1000;
+
+/**
+ * En lesekjede stopper etter MAX_CHAIN filer, eller hvis en kø-melding går tapt. Da blir resten stående i «behandles».
+ * Cron starter en ny kjede for organisasjoner der ingen fil er rørt på en stund.
+ */
+export async function resumeStalledDrains(env: Env): Promise<number> {
+  if (!env.BOLIGMAPPA_QUEUE) return 0;
+  const rows = await all<{ org_id: string }>(
+    env.DB,
+    `SELECT org_id FROM documents WHERE status = 'processing'
+     GROUP BY org_id HAVING MAX(updated_at) < ? LIMIT 20`,
+    now() - DRAIN_STALL_MS,
+  );
+  for (const row of rows) await enqueue(env, { kind: "drain", orgId: row.org_id, steps: 0 });
+  return rows.length;
+}
+
+/**
+ * Dokumenter som venter på abonnement, settes tilbake i kø så langt kvoten rekker.
+ * updated_at settes så gammel at cron tar dem hvis kø-meldingen går tapt.
+ */
+export async function releaseHeldDocuments(env: Env, orgId: string): Promise<number> {
+  const left = await freeDocumentsLeft(env, orgId);
+  if (left <= 0) return 0;
+  const res = await env.DB.prepare(
+    `UPDATE documents SET status = 'processing', held_at = NULL, updated_at = ?
+     WHERE id IN (SELECT id FROM documents WHERE org_id = ? AND held_at IS NOT NULL AND status = 'stored' ORDER BY created_at LIMIT ?)`,
+  )
+    .bind(now() - DRAIN_STALL_MS - 1, orgId, Number.isFinite(left) ? left : -1)
+    .run();
+  const released = res.meta.changes ?? 0;
+  if (released > 0) await enqueue(env, { kind: "drain", orgId, steps: 0 });
+  return released;
+}
+
+/** Cron: organisasjoner som har fått abonnement (Stripe, avtale eller plattformadmin), får resten lest */
+export async function releasePaidHolds(env: Env): Promise<number> {
+  const rows = await all<{ org_id: string }>(
+    env.DB,
+    `SELECT DISTINCT d.org_id FROM documents d JOIN orgs o ON o.id = d.org_id
+     WHERE d.held_at IS NOT NULL AND d.status = 'stored' AND o.billing_status IN ${PAID_STATUSES_SQL} LIMIT 10`,
+  );
+  let released = 0;
+  for (const row of rows) released += await releaseHeldDocuments(env, row.org_id);
+  return released;
+}
+
 async function runDrainJob(env: Env, job: Extract<BoligmappaJob, { kind: "drain" }>): Promise<void> {
   if (job.steps >= MAX_CHAIN) return;
-  const row = await first<{ id: string }>(
+  const wall = Date.now() + QUEUE_WALL_MS;
+  let done = 0;
+  // Flere filer i samme kjøring, men ikke en som nettopp ble åpnet. Den leses av forespørselen.
+  while (job.steps + done < MAX_CHAIN && Date.now() < wall) {
+    const row = await first<{ id: string }>(
+      env.DB,
+      `SELECT id FROM documents
+       WHERE org_id = ? AND status = 'processing' AND updated_at < ?
+       ORDER BY created_at LIMIT 1`,
+      job.orgId,
+      now() - EXTRACT_CLAIM_MS,
+    );
+    if (!row) break;
+    if (!(await claimDocumentExtract(env, job.orgId, row.id))) continue;
+    await processDocument(env, row.id);
+    done += 1;
+  }
+  const pending = await first<{ id: string }>(
     env.DB,
-    `SELECT id FROM documents WHERE org_id = ? AND status = 'processing' AND boligmappa_id IS NOT NULL ORDER BY created_at LIMIT 1`,
+    `SELECT id FROM documents WHERE org_id = ? AND status = 'processing' LIMIT 1`,
     job.orgId,
   );
-  if (!row) return;
-  await processDocument(env, row.id);
-  await enqueue(env, { ...job, steps: job.steps + 1 });
+  if (!pending) return;
+  await enqueue(env, { ...job, steps: job.steps + done }, done === 0 ? 15_000 : 0);
 }
 
 function isActor(actor: BmActor | undefined): actor is BmActor {
@@ -2591,7 +3126,7 @@ function asJob(value: unknown): BoligmappaJob | null {
   if (!value || typeof value !== "object") return null;
   const row = value as { kind?: string; orgId?: string; steps?: number; actor?: BmActor; bmns?: unknown; refresh?: boolean };
   if (typeof row.orgId !== "string" || typeof row.steps !== "number") return null;
-  if (row.kind === "sync" || row.kind === "drain") return { kind: row.kind, orgId: row.orgId, steps: row.steps };
+  if (row.kind === "sync" || row.kind === "drain" || row.kind === "hook") return { kind: row.kind, orgId: row.orgId, steps: row.steps };
   if (row.kind === "transfer" && isActor(row.actor)) {
     return { kind: "transfer", orgId: row.orgId, steps: row.steps, actor: { type: row.actor.type, id: row.actor.id, name: row.actor.name }, refresh: row.refresh !== false };
   }
@@ -2618,7 +3153,7 @@ function asJob(value: unknown): BoligmappaJob | null {
 export async function handleBoligmappaQueue(batch: MessageBatch, env: Env, ctx: ExecutionContext): Promise<void> {
   for (const msg of batch.messages) {
     const job = asJob(msg.body);
-    if (!job || !boligmappaConfigured(env)) {
+    if (!job || (job.kind !== "drain" && !boligmappaConfigured(env))) {
       msg.ack();
       continue;
     }
@@ -2627,6 +3162,7 @@ export async function handleBoligmappaQueue(batch: MessageBatch, env: Env, ctx: 
       else if (job.kind === "import") await runImportJob(env, job, ctx);
       else if (job.kind === "drain") await runDrainJob(env, job);
       else if (job.kind === "watch") await runWatchJob(env, job, ctx);
+      else if (job.kind === "hook") await runHookJob(env, job, ctx);
       else await runTransferJob(env, job, ctx);
       msg.ack();
     } catch (err) {

@@ -1,0 +1,281 @@
+- generic [ref=f4e1]:
+  - generic [ref=f4e3]:
+    - complementary [ref=f4e4]:
+      - generic [ref=f4e5]:
+        - button "Test Plank" [ref=f4e9]:
+          - generic [ref=f4e16]:
+            - generic [ref=f4e17]: Test
+            - generic [ref=f4e18]: Plank
+        - button "Søk … ⌘K" [ref=f4e23]:
+          - generic [ref=f4e27]: Søk …
+          - generic [ref=f4e28]: ⌘K
+        - navigation [ref=f4e29]:
+          - link "Oversikt" [ref=f4e30] [cursor=pointer]:
+            - /url: /o/org_localtest
+          - link "Kart" [ref=f4e91] [cursor=pointer]:
+            - /url: /o/org_localtest/kart
+          - link "Oppgaver" [ref=f4e96] [cursor=pointer]:
+            - /url: /o/org_localtest/tasks
+          - link "Dokumenter" [ref=f4e102] [cursor=pointer]:
+            - /url: /o/org_localtest/documents
+          - link "Komponenter" [ref=f4e108] [cursor=pointer]:
+            - /url: /o/org_localtest/components
+          - link "Sider" [ref=f4e113] [cursor=pointer]:
+            - /url: /o/org_localtest/artifacts
+          - generic [ref=f4e121]:
+            - generic [ref=f4e122]: Mine sider
+            - generic [ref=f4e123]:
+              - link "Eiendomspuls – tilstand, oppgaver og dokumentasjon" [ref=f4e124] [cursor=pointer]:
+                - /url: /o/org_localtest/artifacts/art_0mv17y53dob3xyaplek
+              - link "Leverandører" [ref=f4e132] [cursor=pointer]:
+                - /url: /o/org_localtest/artifacts/art_0mw4yuvtcloa0ijjfte
+        - generic [ref=f4e36]:
+          - generic [ref=f4e37]: Portefølje
+          - button "Legg til" [ref=f4e41]
+        - generic [ref=f4e43]:
+          - generic [ref=f4e140]:
+            - generic [ref=f4e141]:
+              - button "Skjul" [ref=f4e142]
+              - link "Elvebakken borettslag (demo)" [ref=f4e145] [cursor=pointer]:
+                - /url: /o/org_localtest/properties/prp_0mv17y526q8hzz4oabu
+            - generic [ref=f4e152]:
+              - button "Vis" [ref=f4e153]
+              - link "Blokk 1" [ref=f4e156] [cursor=pointer]:
+                - /url: /o/org_localtest/buildings/bld_0mv17y5266xh2e21l0p
+          - generic [ref=f4e163]:
+            - generic [ref=f4e164]:
+              - button "Skjul" [ref=f4e165]
+              - link "Sagbruket kontorpark (demo)" [ref=f4e168] [cursor=pointer]:
+                - /url: /o/org_localtest/properties/prp_0mv17y525si45dvzten
+            - generic [ref=f4e175]:
+              - button "Vis" [ref=f4e176]
+              - link "Hovedbygg" [ref=f4e179] [cursor=pointer]:
+                - /url: /o/org_localtest/buildings/bld_0mv17y525l7h3i1tkhe
+            - generic [ref=f4e187]:
+              - button "Vis" [ref=f4e188]
+              - link "Lagerhall" [ref=f4e191] [cursor=pointer]:
+                - /url: /o/org_localtest/buildings/bld_0mv17y525xfez0xmsi5
+        - button "AI-bruk 0 %" [ref=f4e199]:
+          - generic [ref=f4e200]: AI-bruk
+          - generic [ref=f4e201]: 0 %
+        - button "H Henrik" [ref=f4e48]:
+          - generic [ref=f4e49]: H
+          - generic [ref=f4e50]: Henrik
+    - main [ref=f4e51]:
+      - generic [ref=f4e52]:
+        - generic [ref=f4e203]:
+          - generic [ref=f4e204]:
+            - generic [ref=f4e205]: 3 komponenter har service på overtid
+            - generic [ref=f4e206]: Se hva som bør gjøres først.
+          - link "Se service" [ref=f4e207] [cursor=pointer]:
+            - /url: /o/org_localtest/components?forfalt=1
+        - generic [ref=f4e210]:
+          - generic [ref=f4e212]:
+            - generic [ref=f4e218]:
+              - heading "Sagbruket kontorpark (demo)" [level=1] [ref=f4e219]
+              - generic [ref=f4e220]: 3 boenheter · Sagbruksveien 4 · 0473 Oslo · gnr. 220/bnr. 45
+            - generic [ref=f4e221]:
+              - button "Statusoversikt" [ref=f4e222]
+              - button "Nytt bygg" [ref=f4e226]
+              - button "Mer" [ref=f4e230]
+          - generic [ref=f4e235]:
+            - generic [ref=f4e236]:
+              - generic [ref=f4e237]:
+                - heading "Dokumenter på boenheten" [level=2] [ref=f4e238]
+                - paragraph [ref=f4e239]: 5 dokumenter
+              - link "Åpne arkivet" [ref=f4e240] [cursor=pointer]:
+                - /url: /o/org_localtest/documents?vis=property:prp_0mv17y525si45dvzten
+            - generic [ref=f4e241]:
+              - link "Hovedbygg – arkitektmodell (IFC) Hovedbygg · 9. okt. 2026" [ref=f4e242] [cursor=pointer]:
+                - /url: /o/org_localtest/models/doc_0mv17y53as43tr4wzeh
+                - generic [ref=f4e246]:
+                  - generic [ref=f4e247]: Hovedbygg – arkitektmodell (IFC)
+                  - generic [ref=f4e248]: Hovedbygg · 9. okt. 2026
+              - link "Liftverk LV-630 – serviceavtale og periodisk kontroll Hovedbygg · 9. okt. 2026" [ref=f4e249] [cursor=pointer]:
+                - /url: /o/org_localtest/documents?vis=property:prp_0mv17y525si45dvzten&dok=doc_0mv17y535diih4ctp85
+                - generic [ref=f4e253]:
+                  - generic [ref=f4e254]: Liftverk LV-630 – serviceavtale og periodisk kontroll
+                  - generic [ref=f4e255]: Hovedbygg · 9. okt. 2026
+              - link "Tilstandsanalyse Sagbruket kontorpark 2025 (NS 3424) Hovedbygg · 9. okt. 2026" [ref=f4e256] [cursor=pointer]:
+                - /url: /o/org_localtest/documents?vis=property:prp_0mv17y525si45dvzten&dok=doc_0mv17y532nwdizrylb5
+                - generic [ref=f4e260]:
+                  - generic [ref=f4e261]: Tilstandsanalyse Sagbruket kontorpark 2025 (NS 3424)
+                  - generic [ref=f4e262]: Hovedbygg · 9. okt. 2026
+              - link "Brannalarmanlegg Hovedbygg – FDV-dokumentasjon Hovedbygg · 9. okt. 2026" [ref=f4e263] [cursor=pointer]:
+                - /url: /o/org_localtest/documents?vis=property:prp_0mv17y525si45dvzten&dok=doc_0mv17y52z3bw7ldy8zc
+                - generic [ref=f4e267]:
+                  - generic [ref=f4e268]: Brannalarmanlegg Hovedbygg – FDV-dokumentasjon
+                  - generic [ref=f4e269]: Hovedbygg · 9. okt. 2026
+              - link "Nordluft NL-4000 – drifts- og vedlikeholdsinstruks Hovedbygg · 9. okt. 2026" [ref=f4e270] [cursor=pointer]:
+                - /url: /o/org_localtest/documents?vis=property:prp_0mv17y525si45dvzten&dok=doc_0mv17y52eu7me183y05
+                - generic [ref=f4e274]:
+                  - generic [ref=f4e275]: Nordluft NL-4000 – drifts- og vedlikeholdsinstruks
+                  - generic [ref=f4e276]: Hovedbygg · 9. okt. 2026
+          - button "Legg til bilde av boenheten" [ref=f4e278]
+          - paragraph [ref=f4e284]: Næringseiendom med kontorbygg og lagerhall. Demodata i Plank.
+          - generic [ref=f4e285]:
+            - heading "Boenheter" [level=2] [ref=f4e286]
+            - list [ref=f4e287]:
+              - listitem [ref=f4e288]:
+                - generic [ref=f4e289]: Boenhet Parkveien 2
+              - listitem [ref=f4e290]:
+                - generic [ref=f4e291]: Boenhet H0301
+              - listitem [ref=f4e292]:
+                - generic [ref=f4e293]: Boenhet H0302
+          - heading "Bygg" [level=2] [ref=f4e294]
+          - generic [ref=f4e295]:
+            - link "Hovedbygg Kontor · 2019 · 4 200 m² 4 etasjer 5 dokumenter 5 åpne oppgaver" [ref=f4e296] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525l7h3i1tkhe
+              - generic [ref=f4e302]:
+                - generic [ref=f4e303]:
+                  - generic [ref=f4e304]: Hovedbygg
+                  - generic [ref=f4e305]: Kontor · 2019 · 4 200 m²
+                - generic [ref=f4e306]:
+                  - generic [ref=f4e307]: 4 etasjer
+                  - generic [ref=f4e308]: 5 dokumenter
+                  - generic [ref=f4e309]: 5 åpne oppgaver
+            - link "Lagerhall Lager · 1998 · 1 800 m² 1 etasjer 0 dokumenter 0 åpne oppgaver" [ref=f4e310] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525xfez0xmsi5
+              - generic [ref=f4e316]:
+                - generic [ref=f4e317]:
+                  - generic [ref=f4e318]: Lagerhall
+                  - generic [ref=f4e319]: Lager · 1998 · 1 800 m²
+                - generic [ref=f4e320]:
+                  - generic [ref=f4e321]: 1 etasjer
+                  - generic [ref=f4e322]: 0 dokumenter
+                  - generic [ref=f4e323]: 0 åpne oppgaver
+          - heading "Åpne oppgaver" [level=2] [ref=f4e324]
+          - table [ref=f4e326]:
+            - rowgroup [ref=f4e327]:
+              - row [ref=f4e328]:
+                - columnheader [ref=f4e329]
+                - columnheader "Oppgave" [ref=f4e330]
+                - columnheader "Type" [ref=f4e331]
+                - columnheader "Bygg" [ref=f4e332]
+                - columnheader "Frist" [ref=f4e333]
+            - rowgroup [ref=f4e334]:
+              - row [ref=f4e335] [cursor=pointer]:
+                - cell [ref=f4e336]:
+                  - button "Marker som utført" [ref=f4e337]
+                - cell "Halvårlig service ventilasjonsaggregat VA01 Ventilasjonsaggregat VA01" [ref=f4e338]:
+                  - generic [ref=f4e339]: Halvårlig service ventilasjonsaggregat VA01
+                  - generic [ref=f4e340]: Ventilasjonsaggregat VA01
+                - cell "Vedlikehold Høy" [ref=f4e342]:
+                  - generic [ref=f4e343]:
+                    - generic [ref=f4e344]: Vedlikehold
+                    - generic [ref=f4e345]: Høy
+                - cell "Hovedbygg" [ref=f4e346]
+                - cell "25. sep. 2026(48 d over)" [ref=f4e347]:
+                  - generic "25. sep. 2026" [ref=f4e348]:
+                    - text: 25. sep. 2026
+                    - generic [ref=f4e349]: (48 d over)
+              - row [ref=f4e350] [cursor=pointer]:
+                - cell [ref=f4e351]:
+                  - button "Marker som utført" [ref=f4e352]
+                - cell "Lekkasje under oppvaskkum i pantry 2. etg" [ref=f4e353]
+                - cell "Avvik" [ref=f4e355]
+                - cell "Hovedbygg" [ref=f4e358]
+                - cell "12. okt. 2026(31 d over)" [ref=f4e359]:
+                  - generic "12. okt. 2026" [ref=f4e360]:
+                    - text: 12. okt. 2026
+                    - generic [ref=f4e361]: (31 d over)
+              - row [ref=f4e362] [cursor=pointer]:
+                - cell [ref=f4e363]:
+                  - button "Marker som utført" [ref=f4e364]
+                - cell "Årlig kontroll brannalarmanlegg Brannalarmsentral" [ref=f4e365]:
+                  - generic [ref=f4e366]: Årlig kontroll brannalarmanlegg
+                  - generic [ref=f4e367]: Brannalarmsentral
+                - cell "Kontroll Høy" [ref=f4e369]:
+                  - generic [ref=f4e370]:
+                    - generic [ref=f4e371]: Kontroll
+                    - generic [ref=f4e372]: Høy
+                - cell "Hovedbygg" [ref=f4e373]
+                - cell "8. nov. 2026(4 d over)" [ref=f4e374]:
+                  - generic "8. nov. 2026" [ref=f4e375]:
+                    - text: 8. nov. 2026
+                    - generic [ref=f4e376]: (4 d over)
+              - row [ref=f4e377] [cursor=pointer]:
+                - cell [ref=f4e378]:
+                  - button "Marker som utført" [ref=f4e379]
+                - cell "Test fra begrenset redigerer" [ref=f4e380]
+                - cell "Vedlikehold" [ref=f4e382]
+                - cell "Hovedbygg" [ref=f4e385]
+                - cell "–" [ref=f4e386]
+              - row [ref=f4e387] [cursor=pointer]:
+                - cell [ref=f4e388]:
+                  - button "Marker som utført" [ref=f4e389]
+                - cell "Mangler innreguleringsprotokoll for VA01 Ventilasjonsaggregat VA01" [ref=f4e390]:
+                  - generic [ref=f4e391]: Mangler innreguleringsprotokoll for VA01
+                  - generic [ref=f4e392]: Ventilasjonsaggregat VA01
+                - cell "Dokumentasjon" [ref=f4e394]
+                - cell "Hovedbygg" [ref=f4e397]
+                - cell "–" [ref=f4e398]
+    - complementary [ref=f4e56]:
+      - generic [ref=f4e57]:
+        - button "Hjelp" [ref=f4e399]:
+          - generic "Gnisten" [ref=f4e400]
+        - button "Historikk" [ref=f4e66]
+        - button "Ny samtale" [ref=f4e71]
+        - button "Lukk panel (⌘J)" [ref=f4e73]
+      - generic [ref=f4e78]:
+        - generic [ref=f4e408]:
+          - generic "Gnisten" [ref=f4e409]
+          - generic [ref=f4e417]: Hjelp
+          - generic [ref=f4e418]: Forklarer hvordan Plank brukes, og holder hjelpesenteret oppdatert med skjermbilder.
+        - generic [ref=f4e79]:
+          - button "Hvordan laster jeg opp FDV-dokumentasjon?" [ref=f4e419]
+          - button "Hvordan registrerer jeg et avvik?" [ref=f4e420]
+          - button "Hvor ser jeg service som forfaller?" [ref=f4e421]
+      - generic [ref=f4e84]:
+        - generic [ref=f4e423]:
+          - generic [ref=f4e427]: Sagbruket kontorpark (demo)
+          - button "Fjern kontekst" [ref=f4e428]
+        - textbox "Spør Hjelp …" [ref=f4e432]
+        - generic [ref=f4e86]:
+          - generic [ref=f4e87]: Enter sender · Shift+Enter ny linje
+          - button "Send" [disabled] [ref=f4e88]
+  - dialog [ref=f4e454]:
+    - generic [ref=f4e456]:
+      - generic [ref=f4e457]:
+        - heading "Ny boenhet" [level=2] [ref=f4e458]
+        - button "Lukk" [ref=f4e459]
+      - generic [ref=f4e464]:
+        - generic [ref=f4e465]:
+          - generic [ref=f4e466]:
+            - button "Boligmappa Bygg og dokumenter" [ref=f4e467]:
+              - generic [ref=f4e468]: Boligmappa
+              - generic [ref=f4e474]: Bygg og dokumenter
+            - button "LAFT Bygg og arbeidsordrer" [ref=f4e475]:
+              - generic [ref=f4e476]: LAFT
+              - generic [ref=f4e480]: Bygg og arbeidsordrer
+          - generic [ref=f4e481]: eller fyll inn selv
+        - generic [ref=f4e484]:
+          - generic [ref=f4e485]: Navn
+          - textbox "Navn" [active] [ref=f4e486]:
+            - /placeholder: F.eks. Sagbruket kontorpark
+        - generic [ref=f4e487]:
+          - generic [ref=f4e488]: Adresse
+          - textbox "Adresse" [ref=f4e489]
+        - generic [ref=f4e490]:
+          - generic [ref=f4e491]:
+            - generic [ref=f4e492]: Postnr.
+            - textbox "Postnr." [ref=f4e493]
+          - generic [ref=f4e494]:
+            - generic [ref=f4e495]: Sted
+            - textbox "Sted" [ref=f4e496]
+        - generic [ref=f4e497]:
+          - generic [ref=f4e498]:
+            - generic [ref=f4e499]: Kommune
+            - textbox "Kommune" [ref=f4e500]
+          - generic [ref=f4e501]:
+            - generic [ref=f4e502]: Gnr.
+            - textbox "Gnr." [ref=f4e503]
+          - generic [ref=f4e504]:
+            - generic [ref=f4e505]: Bnr.
+            - textbox "Bnr." [ref=f4e506]
+        - generic [ref=f4e507]:
+          - generic [ref=f4e508]: Beskrivelse
+          - textbox "Beskrivelse" [ref=f4e509]
+      - generic [ref=f4e510]:
+        - button "Avbryt" [ref=f4e511]
+        - button "Lagre" [ref=f4e512]

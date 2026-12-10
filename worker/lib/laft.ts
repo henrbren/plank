@@ -253,23 +253,103 @@ export async function laftWhoAmI(serverUrl: string, jwt: string): Promise<LaftId
   };
 }
 
+export interface LaftAreaUser {
+  email: string;
+  name: string | null;
+  role: string | null;
+}
+
 /**
- * Sperrer alt som ikke er lesing. Strenger og kommentarer fjernes først; alt på nivå 0
- * (utenfor utvalgssett) sjekkes for mutation/subscription.
+ * Organisasjonsnummeret på brukerens område. Bare Næringsmappa-instansene har feltet,
+ * så feil betyr null og ikke at innloggingen stopper.
+ */
+export async function laftAreaOrgNr(env: Env, account: LaftAccountRow): Promise<string | null> {
+  try {
+    const { data } = await laftGraphql<{ currentUser?: { area?: { orgNr?: string | null } | null } | null }>(env, account, `query PlankArea { currentUser { area { orgNr } } }`);
+    const digits = String(data.currentUser?.area?.orgNr ?? "").replace(/\D/g, "");
+    return digits.length === 9 ? digits : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Aktive brukere med e-post på området. Krever at innloggingen kan se brukerlisten (administrator). */
+export async function laftAreaUsers(env: Env, account: LaftAccountRow): Promise<LaftAreaUser[]> {
+  type Row = { email?: string | null; firstname?: string | null; lastname?: string | null; deactivated?: boolean | null; role?: { title?: string | null } | null };
+  const { data } = await laftGraphql<{ areaUsersWithEmail?: Row[] | null }>(
+    env,
+    account,
+    `query PlankAreaUsers { areaUsersWithEmail { email firstname lastname deactivated role { title } } }`,
+  );
+  return (data.areaUsersWithEmail ?? [])
+    .filter((u) => !u.deactivated && u.email?.includes("@"))
+    .map((u) => ({
+      email: String(u.email).trim().toLowerCase(),
+      name: [u.firstname, u.lastname].filter(Boolean).join(" ").trim() || null,
+      role: u.role?.title ?? null,
+    }));
+}
+
+/**
+ * Sperrer alt som ikke er lesing. Spørringen leses tegn for tegn slik GraphQL selv gjør
+ * (blokkstrenger, strenger og kommentarer i riktig rekkefølge), og det som står utenfor utvalgssettene
+ * kan bare være `query` og `fragment`. Alt annet avvises, også det vi ikke kjenner.
  */
 export function assertReadOnly(query: string): void {
-  const stripped = query
-    .replace(/"""[\s\S]*?"""/g, '""')
-    .replace(/"(?:\\.|[^"\\\n])*"/g, '""')
-    .replace(/#[^\n\r]*/g, " ");
+  const refuse = () => {
+    throw badRequest("Bare lesing (query) er tillatt her. Endringer i LAFT gjøres med egne verktøy.");
+  };
   let depth = 0;
   let top = "";
-  for (const ch of stripped) {
-    if (ch === "{") depth++;
-    else if (ch === "}") depth = Math.max(0, depth - 1);
-    else if (depth === 0) top += ch;
+  for (let i = 0; i < query.length; i++) {
+    const ch = query[i];
+    if (ch === "#") {
+      while (i < query.length && query[i] !== "\n" && query[i] !== "\r") i++;
+      top += " ";
+    } else if (query.startsWith('"""', i)) {
+      i += 3;
+      while (i < query.length && !query.startsWith('"""', i)) i += query.startsWith('\\"""', i) ? 4 : 1;
+      if (i >= query.length) refuse();
+      i += 2;
+      top += " ";
+    } else if (ch === '"') {
+      i++;
+      while (i < query.length && query[i] !== '"') {
+        if (query[i] === "\n" || query[i] === "\r") refuse();
+        i += query[i] === "\\" ? 2 : 1;
+      }
+      if (i >= query.length) refuse();
+      top += " ";
+    } else if (ch === "{" || ch === "(" || ch === "[") {
+      if (depth === 0) top += ch === "{" ? " { " : " ( ";
+      depth++;
+    } else if (ch === "}" || ch === ")" || ch === "]") {
+      depth--;
+      if (depth < 0) refuse();
+    } else if (depth === 0) {
+      top += ch;
+    }
   }
-  if (/\b(mutation|subscription)\b/i.test(top)) throw badRequest("Bare lesing (query) er tillatt her. Endringer i LAFT gjøres med egne verktøy.");
+  if (depth !== 0) refuse();
+  // Hver definisjon er «{ … }», «query [navn] [( … )] { … }» eller «fragment navn on Type { … }»
+  const tokens = top.match(/[_A-Za-z][_0-9A-Za-z]*|[{(]/g) ?? [];
+  const name = /^[_A-Za-z]/;
+  for (let i = 0; i < tokens.length; ) {
+    if (tokens[i] === "{") {
+      i++;
+    } else if (tokens[i] === "query") {
+      i++;
+      if (tokens[i] && name.test(tokens[i]!)) i++;
+      if (tokens[i] === "(") i++;
+      if (tokens[i] !== "{") refuse();
+      i++;
+    } else if (tokens[i] === "fragment") {
+      if (!name.test(tokens[i + 1] ?? "") || tokens[i + 2] !== "on" || !name.test(tokens[i + 3] ?? "") || tokens[i + 4] !== "{") refuse();
+      i += 5;
+    } else {
+      refuse();
+    }
+  }
 }
 
 // ─── Kontoer og tokens ───────────────────────────────────────────────────────

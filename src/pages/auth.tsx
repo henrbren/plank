@@ -1,19 +1,22 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Box, Check, ChevronRight, FileText, Landmark, LayoutDashboard, Mail, Sparkles, TriangleAlert } from "lucide-react";
+import { ArrowRight, Box, Check, ChevronRight, FileText, Landmark, LayoutDashboard, Mail, Sparkles, TriangleAlert, Truck } from "lucide-react";
 import { Logo } from "@/components/domain";
-import { Button, Field, Input, Loading, Spinner } from "@/components/ui";
+import { Button, Checkbox, Field, Input, Loading, Spinner } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { formatOrgNr } from "@/lib/format";
 import { useMe } from "@/lib/app";
 import { useBrand, useBrandState } from "@/lib/brand";
 import { startVippsLogin } from "@/lib/vipps";
 import { BRANDS, brandFromHost } from "@shared/brand";
+import { accessConsentText } from "@shared/access";
 import { LaftLoginForm } from "@/features/laft/LaftLogin";
-import { AccessRequestForm, AccessRequestSent, type AccessRequestResult } from "@/features/onboarding/AccessRequest";
+import { AccessRequestForm, AccessRequestSent, ORGNR_KEY, type AccessRequestResult } from "@/features/onboarding/AccessRequest";
 
 import { StartWizard, WizardShell } from "@/features/onboarding/Wizard";
+import { JoinOrgs } from "@/features/access/JoinOrgs";
+import { hasLanding, LandingPage } from "./landing";
 
 export function AuthFrame({ children }: { children: ReactNode }) {
   const brand = useBrand();
@@ -40,7 +43,7 @@ function Showcase() {
   const lease = brand.id === "leie";
   const rows = lease
     ? [
-        { icon: <Sparkles className="size-4" />, title: "Leser pulten", meta: "" },
+        { icon: <Sparkles className="size-4" />, title: "Leser utleie", meta: "" },
         { icon: <FileText className="size-4" />, title: "Skriver neste brev", meta: "" },
         { icon: <Landmark className="size-4" />, title: "Matcher et vedtak med en ledig bolig", meta: "" },
         { icon: <Check className="size-4" />, title: "Sorterer på frist, så på beløp", meta: "" },
@@ -181,7 +184,7 @@ function BrandChooser({ onPick }: { onPick: (intent: Intent) => void }) {
             </span>
           }
           title="Kommune"
-          body="Kommunale bygg. LAFT godkjenner før dere flyttes over."
+          body="Kommunale bygg. Med e-post fra kommunen kommer dere rett inn."
           onClick={() => onPick("kommune")}
         />
       </div>
@@ -196,8 +199,9 @@ export function LoginPage() {
   const qc = useQueryClient();
   const [email, setEmail] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
+  const supplierMode = params.get("next")?.startsWith("/leverandor") ?? false;
   const [intent, setIntent] = useState<Intent | null>(() => (laftHost ? readIntent() : null));
-  const [mode, setMode] = useState<"choose" | "home" | "email" | "laft" | "request">(laftHost ? (readIntent() ? "home" : "choose") : "email");
+  const [mode, setMode] = useState<"choose" | "home" | "email" | "laft" | "request">(laftHost && !supplierMode ? (readIntent() ? "home" : "choose") : "email");
   const [error, setError] = useState<string | null>(null);
   const [devLink, setDevLink] = useState<string | null>(null);
   const [laftConfirm, setLaftConfirm] = useState<{ email: string; devLink?: string } | null>(null);
@@ -213,7 +217,7 @@ export function LoginPage() {
     } catch {
       /* ignorer */
     }
-    if (next !== "kommune") choose(next);
+    choose(next === "kommune" ? "naeringsmappa" : next);
     setIntent(next);
     setMode("home");
   };
@@ -317,7 +321,9 @@ export function LoginPage() {
         <div>
           <h1 className="text-[24px] font-semibold tracking-tight">{intent === "kommune" ? "Be om tilgang for kommunen" : "Be om tilgang"}</h1>
           <p className="mt-2 mb-7 text-[14px] leading-relaxed text-ink-2">
-            Uten Vipps. Fyll inn virksomheten, navnet ditt og e-postadressen. LAFT godkjenner forespørselen, og så får du en e-post med lenke inn.
+            {intent === "kommune"
+              ? "Fyll inn kommunen, navnet ditt og e-postadressen. Vi godkjenner forespørselen, og så får du en e-post med lenke inn."
+              : "Uten Vipps. Fyll inn virksomheten, navnet ditt og e-postadressen. LAFT godkjenner forespørselen, og så får du en e-post med lenke inn."}
           </p>
           <AccessRequestForm onDone={setRequested} />
           <Button variant="ghost" className="mt-4 -ml-3" onClick={() => setMode("home")}>
@@ -328,23 +334,23 @@ export function LoginPage() {
         <div>
           <h1 className="text-[24px] font-semibold tracking-tight">Kommune</h1>
           <p className="mt-2 mb-7 text-[14px] leading-relaxed text-ink-2">
-            Har kommunen LAFT fra før, logger dere inn der. Nye kommuner ber om tilgang med Vipps eller e-post. LAFT godkjenner, og så flyttes dere over til
-            kommuneløsningen.
+            Logg inn med e-postadressen din i kommunen. Er den på kommunens eget domene, kommer du rett inn – i kommunen som allerede er satt opp, eller som den
+            første. Ellers godkjenner vi forespørselen først.
           </p>
-          <a
-            href="https://kommune.laft.io"
-            className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-line-strong bg-panel text-[14.5px] font-medium hover:bg-panel-2"
-          >
-            Gå til kommune.laft.io
+          <Button type="button" variant="primary" size="lg" className="w-full" onClick={() => setMode("email")}>
+            Logg inn med jobb-e-post
             <ArrowRight className="size-4" />
-          </a>
+          </Button>
           <div className="my-6 flex items-center gap-3 text-[12px] text-muted">
             <span className="h-px flex-1 bg-line" />
-            ny kommune
+            eller
             <span className="h-px flex-1 bg-line" />
           </div>
-          <VippsButton next={next} label="Be om tilgang med Vipps" />
-          <TextLink onClick={() => setMode("request")}>Uten Vipps? Be om tilgang med e-post</TextLink>
+          <VippsButton next={next} />
+          <TextLink onClick={() => setMode("request")}>Be om tilgang uten å logge inn</TextLink>
+          <a href="https://kommune.laft.io" className="mt-3 block text-center text-[13.5px] text-muted hover:text-ink">
+            Bruker kommunen LAFT Kommune i dag? Logg inn der
+          </a>
           <Button variant="ghost" className="mt-4 -ml-3" onClick={() => setMode("choose")}>
             Tilbake
           </Button>
@@ -370,16 +376,46 @@ export function LoginPage() {
         </div>
       ) : (
         <form onSubmit={submit}>
-          <h1 className="text-[24px] font-semibold tracking-tight">{brand.loginTitle}</h1>
-          <p className="mt-2 mb-7 text-[14px] text-ink-2">{brand.loginLead}</p>
+          {supplierMode ? (
+            <>
+              <p className="flex items-center gap-1.5 text-[12.5px] font-semibold tracking-wide text-accent uppercase">
+                <Truck className="size-3.5" />
+                For leverandører
+              </p>
+              <h1 className="mt-2 text-[24px] font-semibold tracking-tight">Legg inn FDV-dokumentasjon</h1>
+              <p className="mt-2 mb-7 text-[14px] leading-relaxed text-ink-2">
+                Last opp dokumentasjon hos alle kundene deres på ett sted. Skriv inn jobb-e-posten din, så sender vi en lenke inn. Ingen passord.
+              </p>
+            </>
+          ) : laftHost ? (
+            <>
+              <h1 className="text-[24px] font-semibold tracking-tight">{intent === "kommune" ? "Logg inn med jobb-e-posten" : "Logg inn med e-post"}</h1>
+              <p className="mt-2 mb-7 text-[14px] text-ink-2">
+                {intent === "kommune" ? "Bruk adressen din i kommunen. Vi sender en lenke inn, uten passord." : "Vi sender en lenke inn, uten passord."}
+              </p>
+            </>
+          ) : (
+            <>
+              <h1 className="text-[24px] font-semibold tracking-tight">{brand.loginTitle}</h1>
+              <p className="mt-2 mb-7 text-[14px] text-ink-2">{brand.loginLead}</p>
+            </>
+          )}
           <Field label="E-post" error={error}>
-            <Input type="email" required autoFocus autoComplete="email" placeholder="navn@firma.no" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Input
+              type="email"
+              required
+              autoFocus
+              autoComplete="email"
+              placeholder={laftHost && intent === "kommune" ? "navn@kommune.no" : "navn@firma.no"}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
           </Field>
           <Button type="submit" variant="primary" size="lg" className="mt-4 w-full" loading={state === "sending"}>
             Send innloggingslenke
             <ArrowRight className="size-4" />
           </Button>
-          {brand.id !== "leie" && (
+          {brand.id !== "leie" && !supplierMode && !(laftHost && intent === "kommune") && (
             <>
               <div className="my-6 flex items-center gap-3 text-[12px] text-muted">
                 <span className="h-px flex-1 bg-line" />
@@ -391,15 +427,25 @@ export function LoginPage() {
               </Button>
             </>
           )}
-          {laftHost ? (
+          {supplierMode ? (
+            <Link to="/login" className="mt-8 flex items-center justify-center gap-1.5 text-[13.5px] text-muted hover:text-ink">
+              Ikke leverandør? Vanlig innlogging
+            </Link>
+          ) : laftHost ? (
             <Button type="button" variant="ghost" className="mt-4 -ml-3" onClick={() => setMode("home")}>
               Tilbake
             </Button>
           ) : brand.id !== "leie" ? (
-            <Link to="/demo" className="mt-8 flex items-center justify-center gap-1.5 text-[13.5px] text-muted hover:text-ink">
-              Send demo til noen
-              <ArrowRight className="size-3.5" />
-            </Link>
+            <div className="mt-8 flex flex-col items-center gap-2.5">
+              <Link to="/login?next=/leverandor" className="flex items-center gap-1.5 text-[13.5px] text-muted hover:text-ink">
+                <Truck className="size-3.5" />
+                Er du leverandør? Legg inn dokumentasjon her
+              </Link>
+              <Link to="/demo" className="flex items-center gap-1.5 text-[13.5px] text-muted hover:text-ink">
+                Send demo til noen
+                <ArrowRight className="size-3.5" />
+              </Link>
+            </div>
           ) : null}
         </form>
       )}
@@ -472,29 +518,103 @@ export function SendDemoPage() {
   );
 }
 
+type VerifyResult =
+  | { ok: true; redirect: string | null; needsOnboarding: boolean }
+  | { ok: false; reason: "used" | "expired"; email: string | null; canResend: boolean };
+
 export function VerifyPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
+  const [dead, setDead] = useState<Extract<VerifyResult, { ok: false }> | null>(null);
+  const [resend, setResend] = useState<{ state: "idle" | "sending" | "sent"; email?: string; devLink?: string; error?: string }>({ state: "idle" });
   const started = useRef(false);
+  const token = params.get("token");
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    const token = params.get("token");
     if (!token) {
       setError("Lenken mangler token.");
       return;
     }
-    api<{ redirect: string | null; needsOnboarding: boolean }>("/auth/verify", { body: { token } })
+    api<VerifyResult>("/auth/verify", { body: { token } })
       .then(async (res) => {
+        if (!res.ok) {
+          setDead(res);
+          return;
+        }
         await qc.invalidateQueries({ queryKey: ["me"] });
         if (res.needsOnboarding) navigate("/onboarding", { replace: true });
         else navigate(res.redirect || "/", { replace: true });
       })
       .catch((err) => setError(err instanceof ApiError ? err.message : "Kunne ikke logge inn"));
-  }, [params, navigate, qc]);
+  }, [token, navigate, qc]);
+
+  const sendNew = async () => {
+    setResend({ state: "sending" });
+    try {
+      const res = await api<{ email: string; devLink?: string }>("/auth/resend", { body: { token } });
+      setResend({ state: "sent", email: res.email, devLink: res.devLink });
+    } catch (err) {
+      setResend({ state: "idle", error: err instanceof Error ? err.message : "Kunne ikke sende ny lenke" });
+    }
+  };
+
+  if (dead) {
+    return (
+      <AuthFrame>
+        <div>
+          <div className="mb-4 flex size-11 items-center justify-center rounded-xl bg-accent-soft text-accent">
+            <Mail className="size-5" />
+          </div>
+          {resend.state === "sent" ? (
+            <>
+              <h1 className="text-[22px] font-semibold tracking-tight">Sjekk e-posten din</h1>
+              <p className="mt-2 text-[14px] leading-relaxed text-ink-2">
+                Vi har sendt en ny lenke til <b>{resend.email}</b>. Den virker i 15 minutter.
+              </p>
+              {resend.devLink && (
+                <div className="mt-6 rounded-xl border border-dashed border-line-strong p-3 text-[13px]">
+                  <div className="mb-1 font-medium">Utviklingsmodus</div>
+                  <a className="break-all text-accent underline" href={resend.devLink}>
+                    Åpne den nye lenken
+                  </a>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <h1 className="text-[22px] font-semibold tracking-tight">{dead.reason === "used" ? "Lenken er allerede brukt" : "Lenken er utløpt"}</h1>
+              <p className="mt-2 text-[14px] leading-relaxed text-ink-2">
+                {dead.reason === "used"
+                  ? "Av sikkerhetshensyn virker hver innloggingslenke bare én gang."
+                  : "Innloggingslenker virker bare en stund av sikkerhetshensyn."}{" "}
+                {dead.canResend && dead.email ? (
+                  <>
+                    Vi kan sende en ny lenke til <b>{dead.email}</b>, så kommer du rett inn igjen.
+                  </>
+                ) : (
+                  "Logg inn med e-postadressen din for å få en ny lenke."
+                )}
+              </p>
+              {resend.error && <p className="mt-3 text-[13px] text-bad">{resend.error}</p>}
+              {dead.canResend ? (
+                <Button variant="primary" size="lg" className="mt-6 w-full" loading={resend.state === "sending"} onClick={sendNew}>
+                  Send ny lenke
+                  <ArrowRight className="size-4" />
+                </Button>
+              ) : null}
+            </>
+          )}
+          <Button variant="ghost" className="mt-4 -ml-3" onClick={() => navigate("/login")}>
+            Logg inn på en annen måte
+          </Button>
+        </div>
+      </AuthFrame>
+    );
+  }
 
   return (
     <AuthFrame>
@@ -518,10 +638,44 @@ interface OrgLookup {
   name: string;
   orgForm: string | null;
   municipal: boolean;
-  access: "kommune" | "vipps" | "none" | "role" | "granted";
+  access: "kommune" | "domain" | "vipps" | "none" | "role" | "granted";
+  domain?: string;
+  /** Med e-post på kommunens domene: hva som skjer når kommunen finnes fra før */
+  join?: "new" | "member" | "pending" | "blocked" | "request" | "join";
+  canEdit?: boolean;
+  limited?: boolean;
+  reason?: string;
   role?: string;
   granted?: number;
   vippsName?: string | null;
+}
+
+function domainJoinText(c: OrgLookup): ReactNode {
+  const access = `${c.canEdit ? "redigeringstilgang" : "lesetilgang"} til ${c.limited ? "utvalgte bygg" : "hele porteføljen"}`;
+  switch (c.join) {
+    case "member":
+      return <>Du er allerede med i {c.name}.</>;
+    case "pending":
+      return <>Du har bedt om tilgang. Administratorene i {c.name} har fått beskjed.</>;
+    case "request":
+      return (
+        <>
+          {c.name} er allerede her. Med e-post på <b>{c.domain}</b> kan du be om tilgang, og administratorene godkjenner. Du får {access}.
+        </>
+      );
+    case "join":
+      return (
+        <>
+          {c.name} er allerede her. Med e-post på <b>{c.domain}</b> blir du med som medlem med {access}. Administratorene kan gi deg mer.
+        </>
+      );
+    default:
+      return (
+        <>
+          Du har e-post på <b>{c.domain}</b>, så du får tilgang til kommunen med en gang.
+        </>
+      );
+  }
 }
 
 interface SignupRow {
@@ -535,6 +689,15 @@ interface SignupRow {
 
 export function OnboardingPage() {
   const { laftHost } = useBrandState();
+  const me = useMe();
+  const [skipJoin, setSkipJoin] = useState(false);
+  if (!skipJoin && (me.data?.joinable?.length || me.data?.joinNeedsVerifiedEmail)) {
+    return (
+      <WizardShell>
+        <JoinOrgs onSkip={() => setSkipJoin(true)} />
+      </WizardShell>
+    );
+  }
   return laftHost ? <LaftOnboarding /> : <PlankOnboarding />;
 }
 
@@ -546,11 +709,9 @@ function PlankOnboarding() {
   return <StartWizard cancelTo={first ? `/o/${first}` : null} />;
 }
 
-const ORGNR_KEY = "plank-orgnr";
-
 function AccessNote({ company }: { company: OrgLookup }) {
   const tone =
-    company.access === "role" || company.access === "granted"
+    company.access === "role" || company.access === "domain"
       ? "border-line bg-panel-2"
       : company.access === "none"
         ? "border-bad bg-bad-soft"
@@ -576,17 +737,24 @@ function AccessNote({ company }: { company: OrgLookup }) {
         </p>
       )}
       {company.access === "granted" && (
-        <p className="mt-2 flex items-start gap-1.5 text-[13px]">
-          <Check className="mt-0.5 size-3.5 shrink-0 text-accent" />
-          <span>
-            {company.vippsName} står ikke som personlig rolle i Brønnøysundregistrene. Boligmappa har likevel gitt virksomheten tilgang til{" "}
-            {company.granted === 1 ? "ett bygg" : `${company.granted} bygg`}.
-          </span>
+        <p className="mt-2 text-[13px] leading-relaxed">
+          Boligmappa har gitt virksomheten tilgang til {company.granted === 1 ? "ett bygg" : `${company.granted} bygg`}, men <b>{company.vippsName}</b> står ikke
+          med en rolle i Brønnøysundregistrene. Be LAFT om tilgang, så går vi gjennom det.
         </p>
       )}
+      {company.access === "domain" &&
+        (company.join === "blocked" ? (
+          <p className="mt-2 text-[13px] leading-relaxed">{company.reason}</p>
+        ) : (
+          <p className="mt-2 flex items-start gap-1.5 text-[13px]">
+            <Check className="mt-0.5 size-3.5 shrink-0 text-accent" />
+            <span>{domainJoinText(company)}</span>
+          </p>
+        ))}
       {company.access === "kommune" && (
         <p className="mt-2 text-[13px] leading-relaxed">
-          Dette er en kommune. LAFT godkjenner forespørselen i Boligmappa-admin, og så flyttes dere over til kommuneløsningen.
+          Dette er en kommune, men e-postadressen din er ikke på kommunens domene. Logg inn med jobb-e-posten for å komme rett inn, eller send forespørselen til
+          godkjenning.
         </p>
       )}
       {company.access === "vipps" && (
@@ -625,6 +793,7 @@ function LaftOnboarding() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [consent, setConsent] = useState(false);
   const looked = useRef<string | null>(null);
 
   const lookup = async (raw: string) => {
@@ -634,6 +803,7 @@ function LaftOnboarding() {
     setLooking(true);
     setError(null);
     setCompany(null);
+    setConsent(false);
     try {
       sessionStorage.setItem(ORGNR_KEY, digits);
     } catch {
@@ -685,7 +855,11 @@ function LaftOnboarding() {
     );
   }
 
-  const canSubmit = company && (company.access === "role" || company.access === "granted" || company.access === "kommune");
+  const canSubmit =
+    company &&
+    (company.access === "role" ||
+      (company.access === "domain" && company.join !== "blocked" && company.join !== "pending") ||
+      (company.access === "kommune" && consent));
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -693,8 +867,8 @@ function LaftOnboarding() {
     setBusy(true);
     setError(null);
     try {
-      const org = await api<{ id?: string; queued?: boolean; autoImport?: boolean }>("/me/orgs", {
-        body: { orgNr: company.orgNr, ...(company.access === "kommune" ? {} : { bmNotify: true }) },
+      const org = await api<{ id?: string; queued?: boolean; pending?: boolean; autoImport?: boolean }>("/me/orgs", {
+        body: { orgNr: company.orgNr, ...(company.access === "kommune" ? { consent } : { bmNotify: true }) },
       });
       try {
         sessionStorage.removeItem(ORGNR_KEY);
@@ -704,6 +878,8 @@ function LaftOnboarding() {
       await qc.invalidateQueries({ queryKey: ["me"] });
       await qc.invalidateQueries({ queryKey: ["signup"] });
       if (org.queued) navigate("/venter", { replace: true });
+      else if (org.pending) navigate("/bli-med", { replace: true });
+      else if (org.id && company.join && company.join !== "new") navigate(`/o/${org.id}`, { replace: true });
       else if (org.id) navigate(org.autoImport ? `/velkommen/${org.id}` : `/o/${org.id}?welcome=1`, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Noe gikk galt");
@@ -718,7 +894,7 @@ function LaftOnboarding() {
         <h1 className="mt-2 text-[34px] leading-[1.15] font-semibold tracking-tight">{kommune ? "Hvilken kommune?" : "Hvilken virksomhet?"}</h1>
         <p className="mt-3 mb-8 max-w-md text-[15px] leading-relaxed text-ink-2">
           {kommune
-            ? "Skriv organisasjonsnummeret til kommunen. LAFT godkjenner før dere flyttes over."
+            ? "Skriv organisasjonsnummeret til kommunen. Med e-post fra kommunen kommer dere rett inn, og byggene og dokumentene hentes fra Boligmappa."
             : "Skriv organisasjonsnummeret. Vi sjekker rollen din, og henter så byggene og dokumentene."}
         </p>
         <Field label="Organisasjonsnummer" hint="9 siffer" error={error}>
@@ -732,6 +908,7 @@ function LaftOnboarding() {
               onChange={(e) => {
                 setOrgNr(e.target.value);
                 setCompany(null);
+                setConsent(false);
                 looked.current = null;
                 if (e.target.value.replace(/\D/g, "").length === 9) void lookup(e.target.value);
               }}
@@ -740,19 +917,34 @@ function LaftOnboarding() {
           </div>
         </Field>
         {company && <AccessNote company={company} />}
+        {company?.access === "kommune" && (
+          <div className="-mx-2 mt-3">
+            <Checkbox checked={consent} onChange={setConsent} label={accessConsentText(company.name, company.orgNr)} />
+          </div>
+        )}
         {company?.access === "vipps" ? (
           <div className="mt-4">
             <VippsButton next="/onboarding" label="Bekreft med Vipps" />
             <TextLink onClick={() => setRequesting(true)}>Uten Vipps? Be om tilgang med e-post</TextLink>
           </div>
-        ) : company?.access === "none" ? (
+        ) : company?.access === "none" || company?.access === "granted" ? (
           <Button type="button" variant="primary" size="lg" className="mt-4 w-full" onClick={() => setRequesting(true)}>
             Be LAFT om tilgang
             <ArrowRight className="size-4" />
           </Button>
         ) : (
           <Button type="submit" variant="primary" size="lg" className="mt-4 w-full" loading={busy} disabled={!canSubmit}>
-            {company?.access === "kommune" ? "Send til godkjenning" : "Hent dokumentene"}
+            {company?.access === "kommune"
+              ? "Send til godkjenning"
+              : company?.join === "request"
+                ? "Be om tilgang"
+                : company?.join === "pending"
+                  ? "Venter på godkjenning"
+                : company?.join === "member"
+                  ? `Åpne ${company.name}`
+                  : company?.join === "join"
+                    ? `Bli med i ${company.name}`
+                    : "Hent dokumentene"}
             <ArrowRight className="size-4" />
           </Button>
         )}
@@ -801,8 +993,8 @@ export function WaitingPage() {
             </>
           ) : (
             <>
-              <b>{name}</b> er en kommune. Forespørselen ligger hos LAFT i Boligmappa-admin. Når den er godkjent, overføres dere til kommune-løsningen.{" "}
-              {brand.name} er ikke neste steg for kommuner.
+              Forespørselen for <b>{name}</b> venter på godkjenning. Når den er godkjent, får du en e-post, og byggene og dokumentene hentes fra Boligmappa inn
+              i {brand.name}. Du kan la denne siden stå åpen.
             </>
           )}
         </p>
@@ -817,14 +1009,16 @@ export function WaitingPage() {
 
 export function RootRedirect() {
   const me = useMe();
+  const brand = useBrand();
   const signup = useQuery({
     queryKey: ["signup"],
     queryFn: () => api<SignupRow | null>("/me/signup"),
     enabled: Boolean(me.data && me.data.orgs.length === 0),
   });
   if (me.isLoading) return <Loading />;
-  if (me.error || !me.data) return <Navigate to="/login" replace />;
+  if (me.error || !me.data) return hasLanding(brand) ? <LandingPage /> : <Navigate to="/login" replace />;
   if (me.data.orgs.length === 0) {
+    if (me.data.suppliers?.length) return <Navigate to="/leverandor" replace />;
     if (signup.isLoading) return <Loading />;
     if (signup.data?.status === "queued") return <Navigate to="/venter" replace />;
     return <Navigate to="/onboarding" replace />;

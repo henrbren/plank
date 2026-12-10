@@ -16,6 +16,8 @@ tasks.get("/", async (c) => {
       type: q.type,
       property_id: q.property_id,
       building_id: q.building_id,
+      part_id: q.part_id,
+      room_id: q.room_id,
       component_id: q.component_id,
       due_before: q.due_before,
       q: q.q,

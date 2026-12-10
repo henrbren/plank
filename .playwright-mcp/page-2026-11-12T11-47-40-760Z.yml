@@ -1,0 +1,49 @@
+- generic [ref=f3e3]:
+  - complementary [ref=f3e4]:
+    - generic [ref=f3e5]:
+      - button "Test Plank" [ref=f3e9]:
+        - generic [ref=f3e16]:
+          - generic [ref=f3e17]: Test
+          - generic [ref=f3e18]: Plank
+      - button "Søk … ⌘K" [ref=f3e23]:
+        - generic [ref=f3e27]: Søk …
+        - generic [ref=f3e28]: ⌘K
+      - navigation [ref=f3e29]:
+        - link "Oversikt" [ref=f3e30] [cursor=pointer]:
+          - /url: /o/org_localtest
+      - generic [ref=f3e36]:
+        - generic [ref=f3e37]: Portefølje
+        - button "Legg til" [ref=f3e41]
+      - button "H Henrik" [ref=f3e48]:
+        - generic [ref=f3e49]: H
+        - generic [ref=f3e50]: Henrik
+  - main [ref=f3e51]:
+    - generic [ref=f3e53]:
+      - generic [ref=f3e55]:
+        - generic [ref=f3e61]:
+          - heading "Dokumenter" [level=1] [ref=f3e62]
+          - generic [ref=f3e63]: FDV-dokumentasjon, produktdatablad, tegninger, rapporter og IFC-modeller. Tekst hentes ut og indekseres automatisk.
+        - button "Last opp" [ref=f3e65]
+      - generic [ref=f3e69]:
+        - searchbox "Søk på navn, adresse eller nummer" [ref=f3e71]
+        - combobox [ref=f3e72]:
+          - option "Bygg og boenheter" [selected]
+          - option "Bare bygg"
+          - option "Bare boenheter"
+        - textbox "Søk i innholdet …" [ref=f3e77]
+      - generic [ref=f3e78]: Henter bygg og boenheter …
+  - complementary [ref=f3e81]:
+    - generic [ref=f3e82]:
+      - button "Velg agent" [ref=f3e85]
+      - button "Historikk" [ref=f3e91]
+      - button "Ny samtale" [ref=f3e96]
+      - button "Lukk panel (⌘J)" [ref=f3e98]
+    - generic [ref=f3e104]:
+      - button "Hva bør jeg prioritere denne uken?" [ref=f3e105]
+      - button "Hvilke komponenter har service på overtid?" [ref=f3e106]
+      - button "Lag et dashboard over åpne avvik og oppgaver" [ref=f3e107]
+    - generic [ref=f3e109]:
+      - textbox "Skriv en melding …" [ref=f3e110]
+      - generic [ref=f3e111]:
+        - generic [ref=f3e112]: Enter sender · Shift+Enter ny linje
+        - button "Send" [disabled] [ref=f3e113]

@@ -91,6 +91,8 @@ export function useSetFocus(type: FocusContext["type"], id?: string, label?: str
 interface AskOptions {
   agentId?: string;
   newConversation?: boolean;
+  /** Fortsett i en samtale serveren allerede har laget (f.eks. et bygg fra studioet) */
+  conversationId?: string;
 }
 interface PanelCtx {
   open: boolean;
@@ -103,6 +105,9 @@ interface PanelCtx {
   ask: (text: string, opts?: AskOptions) => void;
   pending: { text: string; opts: AskOptions; nonce: number } | null;
   clearPending: () => void;
+  /** Et svar ble ferdig mens panelet var lukket */
+  unread: boolean;
+  setUnread: (v: boolean) => void;
 }
 const PanelContext = createContext<PanelCtx | null>(null);
 
@@ -127,12 +132,14 @@ export function AgentPanelProvider({ orgId, children }: { orgId: string; childre
   const [conversationId, setConv] = useState<string | null>(() => stored(`plank-conv-${orgId}`));
   const [agentId, setAgent] = useState<string | null>(() => stored(`plank-agent-${orgId}`));
   const [pending, setPending] = useState<PanelCtx["pending"]>(null);
+  const [unread, setUnread] = useState(false);
   const nonce = useRef(0);
 
   const setOpen = useCallback((v: boolean | ((p: boolean) => boolean)) => {
     setOpenState((prev) => {
       const next = typeof v === "function" ? v(prev) : v;
       store("plank-panel", next ? "open" : "closed");
+      if (next) setUnread(false);
       return next;
     });
   }, []);
@@ -160,8 +167,8 @@ export function AgentPanelProvider({ orgId, children }: { orgId: string; childre
   const clearPending = useCallback(() => setPending(null), []);
 
   const value = useMemo(
-    () => ({ open, setOpen, conversationId, setConversationId, agentId, setAgentId, ask, pending, clearPending }),
-    [open, setOpen, conversationId, setConversationId, agentId, setAgentId, ask, pending, clearPending],
+    () => ({ open, setOpen, conversationId, setConversationId, agentId, setAgentId, ask, pending, clearPending, unread, setUnread }),
+    [open, setOpen, conversationId, setConversationId, agentId, setAgentId, ask, pending, clearPending, unread],
   );
   return <PanelContext.Provider value={value}>{children}</PanelContext.Provider>;
 }

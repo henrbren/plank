@@ -8,6 +8,10 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Plank</title>
     <script>
+      // mappa2.laft.io var midlertidig adresse for Næringsmappa. Sidene serveres uten workeren, så omdirigeringen må skje her.
+      if (location.hostname === "mappa2.laft.io") location.replace("https://mappa.laft.io" + location.pathname + location.search + location.hash);
+    </script>
+    <script>
       // Sett tema og merkevare før første maling for å unngå blink
       try {
         var t = localStorage.getItem("plank-theme");

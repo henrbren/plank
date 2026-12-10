@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Building2, Check, Clock, FileText, TriangleAlert } from "lucide-react";
-import type { BmTree, TransferStatus } from "@shared/types";
+import { ArrowRight, Building2, Check, Clock, FileText, Sparkles, TriangleAlert } from "lucide-react";
+import type { BmTree, Showcase, TransferStatus } from "@shared/types";
 import { Button, Loading, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useMe, useOrg } from "@/lib/app";
@@ -62,7 +62,7 @@ export function BackgroundImport({ orgId }: { orgId: string }) {
     return (
       <Link to={`/velkommen/${orgId}`} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] text-warn hover:bg-nav-hover">
         <TriangleAlert className="size-3.5" />
-        {story === "missed" ? "Dokumentene kom ikke inn" : "Boligmappa-hentingen stoppet"}
+        {story === "missed" ? "Dokumentene kom ikke inn" : "Boligmappa svarer ikke"}
       </Link>
     );
   }
@@ -150,12 +150,12 @@ export function TransferNotice() {
     <div className="mb-6 flex items-start gap-2.5 rounded-2xl border border-warn bg-warn-soft px-5 py-4 text-[14px]">
       <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" />
       <div className="min-w-0 flex-1">
-        <div className="font-medium">{story === "missed" ? "Dokumentene kom ikke inn" : "Hentingen stoppet"}</div>
+        <div className="font-medium">{story === "missed" ? "Dokumentene kom ikke inn" : "Boligmappa svarer ikke"}</div>
         <p className="mt-1 text-ink-2">
           {actionError ||
             (story === "missed"
-              ? `${antall(status.failedDocuments, "dokument", "dokumenter")} lot seg ikke hente. Ingenting ligger i arkivet.`
-              : "Det som allerede er inne, blir liggende.")}
+              ? `Boligmappa lot oss ikke laste ned ${antall(status.failedDocuments, "dokument", "dokumenter")}. Ingenting ligger i arkivet.`
+              : "Hentingen stoppet fordi Boligmappa sluttet å svare. Det som allerede er inne, blir liggende.")}
         </p>
       </div>
       {canAdmin && (
@@ -241,6 +241,7 @@ export function FunnelPage() {
   const imported = status?.importedDocuments ?? 0;
   const remaining = status?.remainingDocuments ?? 0;
   const missed = Boolean(done && !empty && imported === 0 && (status?.failedDocuments ?? 0) > 0);
+  const noDocs = Boolean(done && !empty && !missed && imported === 0);
   const listed = imported + remaining;
   const totalsKnown = done || imported > 0 || remaining > 0 || (status?.documentCount ?? 0) > 0;
   const progress = done && !missed ? 1 : listed > 0 ? imported / listed : 0;
@@ -255,9 +256,11 @@ export function FunnelPage() {
       : done
         ? missed
           ? "Dokumentene kom ikke inn"
-          : "Dokumentene er overført"
+          : noDocs
+            ? "Byggene er inne"
+            : "Dokumentene er overført"
         : failed
-          ? "Hentingen stoppet"
+          ? "Boligmappa svarer ikke"
           : buildingsIn
             ? "Byggene er inne"
             : "Vi henter byggene fra Boligmappa";
@@ -271,11 +274,13 @@ export function FunnelPage() {
       : done
         ? missed
           ? canAdmin
-            ? "Ingenting ble lagt i arkivet. Trykk Prøv igjen, så henter vi filene på nytt."
-            : "Ingenting ble lagt i arkivet. En administrator kan hente filene på nytt."
-          : `${antall(imported, "dokument", "dokumenter")} i ${antall(status?.importedBuildings ?? 0, "bygg", "bygg")} ligger i arkivet. ${status?.mailed ? "Vi har sendt deg en e-post." : ""}`
+            ? "Boligmappa lot oss ikke laste ned filene. Trykk Prøv igjen, så henter vi dem på nytt."
+            : "Boligmappa lot oss ikke laste ned filene. En administrator kan hente dem på nytt."
+          : noDocs
+            ? `Vi fant ${antall(Math.max(status?.importedBuildings ?? 0, status?.buildingCount ?? 0), "bygg", "bygg")} i Boligmappa, men Boligmappa har ikke gitt oss noen dokumenter på dem ennå. Vi sjekker hver dag og legger dem inn automatisk når de kommer.`
+            : `${antall(imported, "dokument", "dokumenter")} i ${antall(status?.importedBuildings ?? 0, "bygg", "bygg")} ligger i arkivet. ${status?.mailed ? "Vi har sendt deg en e-post." : ""}`
         : failed
-          ? "Det som allerede er inne, blir liggende. Trykk Prøv igjen når du vil fortsette."
+          ? "Boligmappa sluttet å svare. Det er ikke noe dere har gjort. Det som allerede er inne, blir liggende. Trykk Prøv igjen når du vil fortsette."
           : buildingsIn
             ? "Dokumentene kommer inn etterpå. Du kan se porteføljen mens det pågår."
             : `Vi slår opp ${org.name} og legger byggene inn med en gang vi finner dem.`;
@@ -353,7 +358,7 @@ export function FunnelPage() {
         <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-warn bg-warn-soft px-3.5 py-3 text-[13.5px]">
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" />
           <div className="min-w-0 flex-1">
-            <div className="font-medium">{missed ? "Ingenting kom inn" : failed ? "Hentingen stoppet" : "Noe gikk galt"}</div>
+            <div className="font-medium">{missed ? "Ingenting kom inn" : failed ? "Boligmappa svarer ikke" : "Noe gikk galt"}</div>
             <div className="text-ink-2">{actionError || (missed ? (canAdmin ? "Filene blir hentet på nytt. Det som allerede er inne, blir liggende." : "En administrator kan starte hentingen på nytt.") : status?.message || "Prøv igjen. Det som er inne, blir liggende.")}</div>
           </div>
           {canAdmin && (failed || missed) && (
@@ -406,9 +411,11 @@ export function FunnelPage() {
         </div>
       )}
 
+      {imported > 0 && <LiveFindings orgId={org.id} running={Boolean(running)} />}
+
       {(buildingsIn || done || empty || status?.stage === "off") && (
         <Button variant="primary" size="lg" className="mt-8" onClick={() => navigate(`/o/${org.id}`)}>
-          {empty || status?.stage === "off" ? "Legg inn selv" : "Se porteføljen"}
+          {empty || status?.stage === "off" ? "Legg inn selv" : imported > 0 ? "Se hva agentene fant" : "Se porteføljen"}
           <ArrowRight className="size-4" />
         </Button>
       )}
@@ -423,5 +430,59 @@ export function FunnelPage() {
         </Link>
       )}
     </WizardShell>
+  );
+}
+
+/** Det agentene finner mens dokumentene kommer inn. Tallene vokser mens man ser på. */
+function LiveFindings({ orgId, running }: { orgId: string; running: boolean }) {
+  const q = useQuery({
+    queryKey: ["org", orgId, "/showcase"],
+    queryFn: () => api<Showcase>(`/orgs/${orgId}/showcase`),
+    refetchInterval: (query) => {
+      const f = query.state.data?.findings;
+      return running || !f || f.documents - f.read - f.waiting > 0 ? 6_000 : false;
+    },
+  });
+  const f = q.data?.findings;
+  if (!f) return null;
+  const reading = f.documents - f.read - f.waiting > 0;
+  const facts = [
+    { label: "Lest av agentene", value: f.read },
+    { label: "Komponenter", value: f.components },
+    { label: "Leverandører", value: f.supplierCount },
+  ];
+  const highlight = f.highlights[0];
+
+  return (
+    <div className="rise-in mt-6 rounded-2xl border border-line bg-panel px-4 py-4">
+      <div className="flex items-center gap-2 text-[12.5px] font-semibold tracking-wide text-accent uppercase">
+        {reading ? <Spinner className="size-3.5" /> : <Sparkles className="size-3.5" />}
+        {reading ? "Agentene leser dokumentene" : "Agentene har lest dokumentene"}
+      </div>
+      <div className="mt-3 grid grid-cols-3 gap-2.5">
+        {facts.map((fact) => (
+          <div key={fact.label}>
+            <div className="text-[22px] leading-none font-semibold tracking-tight tabular-nums">{fact.value.toLocaleString("nb-NO")}</div>
+            <div className="mt-1 text-[12px] text-muted">{fact.label}</div>
+          </div>
+        ))}
+      </div>
+      {f.suppliers.length > 0 && (
+        <p className="mt-3 text-[13px] text-ink-2">
+          Blant annet {f.suppliers.slice(0, 3).map((s) => s.name).join(", ")}
+          {f.supplierCount > 3 ? ` og ${f.supplierCount - 3} til` : ""}.
+        </p>
+      )}
+      {highlight && (
+        <p className="mt-2 line-clamp-2 text-[13px] text-muted">
+          <span className="font-medium text-ink-2">{highlight.title}:</span> {highlight.summary}
+        </p>
+      )}
+      {q.data?.trial && f.waiting > 0 && (
+        <p className="mt-3 text-[12.5px] text-muted">
+          I prøveperioden leser agentene {f.read.toLocaleString("nb-NO")} av {(f.read + f.waiting).toLocaleString("nb-NO")} dokumenter. Resten ligger trygt i arkivet.
+        </p>
+      )}
+    </div>
   );
 }

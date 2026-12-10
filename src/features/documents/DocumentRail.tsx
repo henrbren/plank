@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, Square, X } from "lucide-react";
+import { ArrowUp, MessageSquare, Sparkles, Square, X } from "lucide-react";
 import type { Agent, ChatEvent, Conversation, Document, FocusContext, StoredMessage } from "@shared/types";
 import { DOCUMENT_KINDS } from "@shared/types";
-import { api, streamPost } from "@/lib/api";
+import { api, ApiError, streamPost } from "@/lib/api";
 import { useOrgQuery } from "@/lib/app";
-import { formatBytes, formatDate, formatDateTime, formatOrgNr } from "@/lib/format";
+import { formatBytes, formatDateTime } from "@/lib/format";
 import { DocStatus } from "@/components/domain";
 import { cn, IconButton, KeyValues } from "@/components/ui";
 import { AssistantTurn, toItems, toolLabel, UserBubble, type Item, type Part } from "@/features/chat/transcript";
+import { UpgradeCard } from "@/features/showcase/Upgrade";
+import { useShowcase } from "@/features/showcase/useShowcase";
+import { DocumentAiCard } from "./ai";
+import { DocumentTagEditor } from "./tags";
+import { showPoint } from "./point";
 
 /** Samtaler her er egne, så de ikke bytter ut samtalen i agentpanelet. */
 const threads = new Map<string, string>();
@@ -25,72 +30,120 @@ function pickAgent(agents: Agent[] | undefined): Agent | undefined {
   return agents.find((a) => a.template === "fdv-assistent") ?? agents.find((a) => a.template !== "hjelp" && a.template !== "sidebygger") ?? agents[0];
 }
 
+type RailTab = "om" | "spor";
+
+/**
+ * Høyre side i dokumentvisningen. «Om» viser AI-kortet og detaljene, «Spør» gir samtalen hele høyden.
+ * Spørsmålsfeltet står nederst i begge, og et spørsmål bytter til «Spør».
+ */
 export function DocumentRail({
   orgId,
   doc,
   loading,
   error,
   onClose,
+  askFocus,
 }: {
   orgId: string;
   doc: Document | null;
   loading: boolean;
   error?: string | null;
   onClose?: () => void;
+  /** Øker når brukeren trykker «Spør» i verktøylinjen */
+  askFocus?: number;
 }) {
+  const [ask, setAsk] = useState<{ text: string; nonce: number } | null>(null);
+  const nonce = useRef(0);
+  const [tab, setTab] = useState<RailTab>("om");
+  const [turns, setTurns] = useState(0);
+  const docId = doc?.id ?? null;
+  useEffect(() => {
+    setTab(docId && threads.has(threadKey(orgId, docId)) ? "spor" : "om");
+  }, [orgId, docId]);
+  useEffect(() => {
+    if (askFocus) setTab("spor");
+  }, [askFocus]);
+  const showInfo = tab === "om" || !doc;
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-panel">
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-3">
-        <div className="min-w-0 flex-1 truncate text-[13px] font-semibold">Om dokumentet</div>
+      <div className="flex h-11 shrink-0 items-center gap-1 border-b border-line px-2">
+        <div role="tablist" aria-label="Dokumentpanel" className="flex min-w-0 flex-1 items-center gap-0.5">
+          {(
+            [
+              ["om", "Om dokumentet"],
+              ["spor", "Spør"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              disabled={!doc}
+              onClick={() => setTab(id)}
+              className={cn(
+                "flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium transition-colors disabled:opacity-50",
+                tab === id ? "bg-panel-2 text-ink" : "text-muted hover:text-ink",
+              )}
+            >
+              {id === "spor" && <Sparkles className="size-3.5 text-accent" />}
+              {label}
+              {id === "spor" && turns > 0 && <span className="rounded-full bg-accent-soft px-1.5 text-[11px] text-ink-2 tabular-nums">{turns}</span>}
+            </button>
+          ))}
+        </div>
         {onClose && (
           <IconButton label="Lukk" className="xl:hidden" onClick={onClose}>
             <X className="size-4" />
           </IconButton>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto px-3.5 py-3">
-        {!doc && error && <p className="text-[13px] text-bad">{error}</p>}
-        {!doc && !error && loading && <p className="text-[13px] text-muted">Henter opplysninger …</p>}
-        {!doc && !error && !loading && <p className="text-[13px] text-muted">Velg et dokument.</p>}
-        {doc && (
-          <>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="min-w-0 text-[14.5px] leading-snug font-semibold">{doc.title}</h2>
-            </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-muted">
-              <span>{DOCUMENT_KINDS[doc.kind]}</span>
-              {doc.status !== "ready" && <DocStatus status={doc.status} error={doc.error} />}
-            </div>
-            <section className="mt-4">
-              <h3 className="mb-1.5 text-[11.5px] font-semibold tracking-wide text-muted uppercase">Sammendrag</h3>
-              {doc.summary ? (
-                <p className="text-[13.5px] leading-relaxed break-words text-ink-2">{doc.summary}</p>
-              ) : (
-                <p className="text-[13px] leading-relaxed text-muted">
-                  {doc.status === "processing"
-                    ? "Teksten leses. Sammendraget kommer når den er ferdig."
-                    : doc.status === "error"
-                      ? doc.error || "Teksten kunne ikke leses."
-                      : "Ingen sammendrag er lagret for denne filen."}
-                </p>
-              )}
-            </section>
-            <section className="mt-4">
-              <h3 className="mb-2 text-[11.5px] font-semibold tracking-wide text-muted uppercase">Detaljer</h3>
-              <KeyValues items={metaItems(orgId, doc)} />
-            </section>
-          </>
-        )}
-      </div>
-      {doc && <DocumentChat orgId={orgId} docId={doc.id} title={doc.title} />}
+      {showInfo && (
+        <div className="min-h-0 flex-1 overflow-auto px-3.5 py-3">
+          {!doc && error && <p className="text-[13px] text-bad">{error}</p>}
+          {!doc && !error && loading && <p className="text-[13px] text-muted">Henter opplysninger …</p>}
+          {!doc && !error && !loading && <p className="text-[13px] text-muted">Velg et dokument.</p>}
+          {doc && (
+            <>
+              <h2 className="min-w-0 text-[14.5px] leading-snug font-semibold break-words">{doc.title}</h2>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+                <span>{DOCUMENT_KINDS[doc.kind]}</span>
+                {(doc.status === "error" || doc.held_at) && <DocStatus status={doc.status} error={doc.error} held={Boolean(doc.held_at)} />}
+              </div>
+              <div className="mt-3">
+                <DocumentAiCard doc={doc} onAsk={(text) => setAsk({ text, nonce: ++nonce.current })} />
+              </div>
+              <section className="mt-4">
+                <h3 className="mb-1.5 text-[11.5px] font-semibold tracking-wide text-muted uppercase">Mapper</h3>
+                <DocumentTagEditor docId={doc.id} tagIds={doc.tag_ids ?? []} />
+              </section>
+              <section className="mt-4">
+                <h3 className="mb-2 text-[11.5px] font-semibold tracking-wide text-muted uppercase">Detaljer</h3>
+                <KeyValues items={detailItems(orgId, doc)} />
+              </section>
+            </>
+          )}
+        </div>
+      )}
+      {doc && (
+        <DocumentChat
+          orgId={orgId}
+          docId={doc.id}
+          title={doc.title}
+          ask={ask}
+          expanded={tab === "spor"}
+          onExpand={() => setTab("spor")}
+          onTurns={setTurns}
+          focus={askFocus}
+        />
+      )}
     </div>
   );
 }
 
-function metaItems(orgId: string, doc: Document): [string, ReactNode][] {
-  const x = doc.extracted;
+/** Sted og fil. Det AI har lest ut, står i AI-kortet. */
+export function detailItems(orgId: string, doc: Document): [string, ReactNode][] {
   const items: [string, ReactNode][] = [];
-  if (doc.ns3451) items.push(["NS 3451", doc.ns3451]);
   if (doc.building_id) {
     items.push([
       "Bygg",
@@ -105,35 +158,47 @@ function metaItems(orgId: string, doc: Document): [string, ReactNode][] {
         {doc.property_name}
       </Link>,
     ]);
-  }
-  if (doc.component_id) {
+  } else items.push(["Sted", "Uten plassering"]);
+  if (doc.component_id && !doc.extracted?.component) {
     items.push([
       "Komponent",
       <Link key="c" className="hover:underline" to={`/o/${orgId}/components/${doc.component_id}`}>
-        {x?.component || "Åpne komponenten"}
+        Åpne komponenten
       </Link>,
     ]);
   }
-  if (x?.supplier) items.push(["Leverandør", x.supplier_org_nr ? `${x.supplier} · ${formatOrgNr(x.supplier_org_nr)}` : x.supplier]);
-  if (x?.manufacturer) items.push(["Produsent", x.model ? `${x.manufacturer} ${x.model}` : x.manufacturer]);
-  else if (x?.model) items.push(["Modell", x.model]);
-  if (x?.serial_number) items.push(["Serienr.", x.serial_number]);
-  if (x?.tfm) items.push(["TFM", x.tfm]);
-  if (x?.installed_at) items.push(["Installert", formatDate(x.installed_at)]);
-  if (x?.warranty_until) items.push(["Garanti til", formatDate(x.warranty_until)]);
-  if (x?.last_service_at) items.push(["Siste service", formatDate(x.last_service_at)]);
-  if (x?.service_interval_months) items.push(["Intervall", `Hver ${x.service_interval_months}. måned`]);
-  const named = new Set([x?.supplier, x?.manufacturer].filter(Boolean));
-  const others = (x?.parties ?? []).filter((party) => party.name && !named.has(party.name));
-  if (others.length) items.push(["Andre", others.map((party) => `${party.name} (${party.role})`).join(", ")]);
+  if (doc.ns3451 && doc.ai !== "done") items.push(["NS 3451", doc.ns3451]);
   items.push(["Fil", doc.filename]);
   if (doc.size) items.push(["Størrelse", formatBytes(doc.size)]);
-  if (doc.text_chars) items.push(["Tegn", new Intl.NumberFormat("nb-NO").format(doc.text_chars)]);
+  if (doc.text_chars) items.push(["Tekst", `${new Intl.NumberFormat("nb-NO").format(doc.text_chars)} tegn`]);
   items.push(["Lastet opp", formatDateTime(doc.created_at)]);
   return items;
 }
 
-export function DocumentChat({ orgId, docId, title, className }: { orgId: string; docId: string; title: string; className?: string }) {
+export function DocumentChat({
+  orgId,
+  docId,
+  title,
+  className,
+  ask,
+  expanded,
+  onExpand,
+  onTurns,
+  focus,
+}: {
+  orgId: string;
+  docId: string;
+  title: string;
+  className?: string;
+  /** Spørsmål fra snarveiene i AI-kortet. Sendes når nonce endres. */
+  ask?: { text: string; nonce: number } | null;
+  /** Samtalen har hele høyden. Ellers vises bare spørsmålsfeltet. */
+  expanded: boolean;
+  onExpand: () => void;
+  onTurns?: (n: number) => void;
+  /** Feltet får fokus når denne endres */
+  focus?: number;
+}) {
   const qc = useQueryClient();
   const agents = useOrgQuery<Agent[]>("/agents");
   const agent = pickAgent(agents.data);
@@ -142,6 +207,9 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
   const [streaming, setStreaming] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  /** Meldingen fra serveren når AI-bruken er stoppet (402) */
+  const [paywall, setPaywall] = useState<string | null>(null);
+  const showcase = useShowcase(Boolean(paywall));
   const abortRef = useRef<AbortController | null>(null);
   const gen = useRef(0);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -152,6 +220,7 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
     abortRef.current?.abort();
     setStreaming(false);
     setError(null);
+    setPaywall(null);
     setText("");
     const saved = threads.get(threadKey(orgId, docId));
     if (!saved) {
@@ -173,10 +242,20 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
       });
   }, [orgId, docId]);
 
+  // Følger svaret bare når brukeren står nederst, så det går an å lese mens det skrives
+  const atBottom = useRef(true);
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [items, streaming]);
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [items, streaming, expanded]);
+
+  useEffect(() => {
+    onTurns?.(items.filter((item) => item.kind === "user").length);
+  }, [items, onTurns]);
+
+  useEffect(() => {
+    if (focus) boxRef.current?.focus();
+  }, [focus]);
 
   const prompts = [
     { label: "Oppsummer", text: `Oppsummer «${title}». Hva er det viktigste for drift og vedlikehold?` },
@@ -193,7 +272,10 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
     }
     const mine = gen.current;
     const context: FocusContext = { type: "document", id: docId, label: title };
+    atBottom.current = true;
+    onExpand();
     setError(null);
+    setPaywall(null);
     let convId = threads.get(threadKey(orgId, docId)) ?? null;
     try {
       if (!convId) {
@@ -250,8 +332,10 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
                 part.status = event.ok ? "ok" : "error";
                 part.summary = event.summary;
                 part.link = event.link;
+                part.point = event.point;
               }
             });
+            if (event.point) showPoint(event.point);
           } else if (event.type === "error") {
             turn.error = event.error;
             update(() => undefined);
@@ -260,7 +344,12 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
         ctrl.signal,
       );
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === "AbortError") && gen.current === mine) {
+      if (err instanceof ApiError && err.status === 402) {
+        if (gen.current === mine) {
+          setPaywall(err.message);
+          setText(body);
+        }
+      } else if (!(err instanceof DOMException && err.name === "AbortError") && gen.current === mine) {
         turn.error = err instanceof Error ? err.message : "Noe gikk galt";
         update(() => undefined);
       }
@@ -269,7 +358,9 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
       if (gen.current === mine) setStreaming(false);
       try {
         const data = await api<Conversation & { messages: StoredMessage[] }>(`/orgs/${orgId}/conversations/${convId}`);
-        if (gen.current === mine) setItems(toItems(data.messages));
+        // Feilen lagres ikke i samtalen, så den må legges til etter synken.
+        const failed: Item[] = turn.error ? [{ kind: "assistant", id: "err", parts: [], error: turn.error }] : [];
+        if (gen.current === mine) setItems([...toItems(data.messages), ...failed]);
       } catch {
         /* behold det som er strømmet */
       }
@@ -278,6 +369,15 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
     }
   };
 
+  const lastAsk = useRef(0);
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    if (!ask || ask.nonce === lastAsk.current) return;
+    lastAsk.current = ask.nonce;
+    void sendRef.current(ask.text);
+  }, [ask]);
+
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -285,27 +385,41 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
     }
   };
 
+  const asked = items.filter((item) => item.kind === "user").length;
   return (
-    <div className={cn("shrink-0 border-t border-line bg-panel", className)}>
-      <div className="flex items-center gap-2 px-3 pt-2.5">
-        <div className="min-w-0 flex-1 text-[11.5px] font-semibold tracking-wide text-muted uppercase">Spør om dokumentet</div>
-      </div>
-      <div ref={scrollRef} className="max-h-[min(280px,36vh)] overflow-auto px-3 py-2">
+    <div className={cn("flex flex-col bg-panel", expanded ? "min-h-0 flex-1" : "shrink-0 border-t border-line", className)}>
+      {!expanded && asked > 0 && (
+        <button type="button" onClick={onExpand} className="flex items-center gap-1.5 px-3 pt-2.5 text-left text-[12.5px] font-medium text-ink-2 hover:text-ink">
+          <MessageSquare className="size-3.5 text-accent" />
+          Fortsett samtalen · {asked === 1 ? "1 spørsmål" : `${asked} spørsmål`}
+        </button>
+      )}
+      <div
+        ref={scrollRef}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        }}
+        className={expanded ? "min-h-0 flex-1 overflow-auto px-3.5 py-3" : "hidden"}
+      >
         {loading && <p className="text-[12.5px] text-muted">Henter samtalen …</p>}
         {!loading && items.length === 0 && !agent && !agents.isLoading && <p className="text-[12.5px] text-bad">Ingen agent er klar.</p>}
         {!loading && items.length === 0 && (agent || agents.isLoading) && (
-          <div className="flex flex-wrap gap-1.5">
-            {prompts.map((prompt) => (
-              <button
-                key={prompt.label}
-                type="button"
-                disabled={!agent || streaming}
-                onClick={() => void send(prompt.text)}
-                className="rounded-full border border-line px-2.5 py-1 text-[12.5px] text-ink-2 hover:border-line-strong hover:bg-panel-2 hover:text-ink disabled:opacity-40"
-              >
-                {prompt.label}
-              </button>
-            ))}
+          <div className="flex h-full flex-col justify-end gap-3 pb-1">
+            <p className="text-[13px] leading-relaxed text-ink-2">Spør om hva som helst i dokumentet. Svaret viser deg stedet det står.</p>
+            <div className="flex flex-wrap gap-1.5">
+              {prompts.map((prompt) => (
+                <button
+                  key={prompt.label}
+                  type="button"
+                  disabled={!agent || streaming}
+                  onClick={() => void send(prompt.text)}
+                  className="rounded-full border border-line px-2.5 py-1 text-[12.5px] text-ink-2 hover:border-line-strong hover:bg-panel-2 hover:text-ink disabled:opacity-40"
+                >
+                  {prompt.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {items.length > 0 && (
@@ -323,10 +437,21 @@ export function DocumentChat({ orgId, docId, title, className }: { orgId: string
             )}
           </div>
         )}
-        {error && <p className="mt-2 text-[12.5px] text-bad">{error}</p>}
+        {paywall && !streaming && !showcase.isLoading &&
+          (showcase.data?.trial ? (
+            <UpgradeCard />
+          ) : (
+            <div className="mt-2 rounded-xl border border-warn/30 bg-warn-soft/50 p-3 text-[12.5px] text-ink-2">
+              {paywall}{" "}
+              <Link to={`/o/${orgId}/abonnement`} className="font-medium text-ink underline underline-offset-2">
+                Abonnement
+              </Link>
+            </div>
+          ))}
       </div>
+      {error && <p className="px-3 pt-2 text-[12.5px] text-bad">{error}</p>}
       <form
-        className="px-3 pb-3"
+        className="px-3 pt-2.5 pb-3"
         onSubmit={(event) => {
           event.preventDefault();
           void send(text);

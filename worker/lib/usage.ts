@@ -1,7 +1,7 @@
-import { PLANS, type UsageDay, type UsageMonth } from "../../shared/types";
+import { PLANS, type FreeAllowance, type UsageDay, type UsageMonth } from "../../shared/types";
 import type { Env } from "../env";
 import type { ClaudeUsage } from "./anthropic";
-import { includedOre, type PlanRow } from "./billing";
+import { FREE_AI_ORE, FREE_DOCUMENTS, hasPaidAccess, includedOre, seesProPlan, unclaimedLegacy, type AccessRow, type PlanRow } from "./billing";
 import { creditSnapshot, drawCredits } from "./credits";
 import { all, first } from "./db";
 import { emailConfigured, sendEmail, spendLimitEmail } from "./email";
@@ -44,7 +44,8 @@ export function quoteUsage(model: string, usage: ClaudeUsage): UsageQuote {
 }
 
 /** Lagrer kostnaden. Feil her skal ikke stoppe samtalen eller dokumentbehandlingen. */
-export async function recordUsage(env: Env, opts: { orgId: string; model: string; usage: ClaudeUsage; source: "chat" | "schedule" | "document" }): Promise<void> {
+/** gift er det første bygget uten abonnement. Det trekker ikke fra prøvebruken. */
+export async function recordUsage(env: Env, opts: { orgId: string; model: string; usage: ClaudeUsage; source: "chat" | "schedule" | "document" | "gift" }): Promise<void> {
   const tokens = (opts.usage.input_tokens ?? 0) + (opts.usage.output_tokens ?? 0) + (opts.usage.cache_read_input_tokens ?? 0) + (opts.usage.cache_creation_input_tokens ?? 0);
   if (tokens <= 0) return;
   try {
@@ -165,24 +166,75 @@ export async function usageByDay(env: Env, orgId: string): Promise<UsageDay[]> {
 }
 
 export interface AiPause {
+  /** limit: månedsgrensen for ekstra bruk er nådd. trial: den gratis bruken uten abonnement er brukt opp. */
+  reason: "limit" | "trial";
   limitOre: number;
-  resumesAt: number;
+  /** null når pausen varer til abonnementet er startet */
+  resumesAt: number | null;
 }
+
+/** Dokumentlesing har egen gratis kvote (FREE_DOCUMENTS), så den trekker ikke fra prøvebruken til agentene. */
+export type AiScope = "agent" | "document";
 
 const pauseCache = new Map<string, { at: number; pause: AiPause | null }>();
 
-/** Om AI er satt på pause fordi månedsgrensen er nådd. Mellomlagres litt, så dokumentimport ikke spør for hver fil. */
-export async function aiPause(env: Env, orgId: string, fresh = false): Promise<AiPause | null> {
-  const hit = pauseCache.get(orgId);
-  if (!fresh && hit && Date.now() - hit.at < 30_000) return hit.pause;
+/** Det som er gratis uten abonnement, og hva som venter. null når organisasjonen har tilgang. */
+export async function freeAllowance(env: Env, orgId: string): Promise<FreeAllowance | null> {
+  const org = await first<AccessRow>(env.DB, `SELECT billing_status, legacy_source, claimed_at FROM orgs WHERE id = ?`, orgId);
+  if (!org || hasPaidAccess(org.billing_status)) return null;
+  const [ai, docs] = await Promise.all([
+    trialAgentOre(env, orgId),
+    first<{ read: number; waiting: number }>(
+      env.DB,
+      `SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM documents WHERE org_id = ?1 AND status = 'ready' LIMIT ?2)) AS read,
+              (SELECT COUNT(*) FROM documents WHERE org_id = ?1 AND held_at IS NOT NULL AND status = 'stored') AS waiting`,
+      orgId,
+      FREE_DOCUMENTS,
+    ),
+  ]);
+  return {
+    ai_used_ore: ai,
+    ai_limit_ore: FREE_AI_ORE,
+    documents_read: docs?.read ?? 0,
+    documents_limit: FREE_DOCUMENTS,
+    documents_waiting: docs?.waiting ?? 0,
+    unclaimed: unclaimedLegacy(org),
+  };
+}
+
+/** Prøvebruk fra agenter og chat, totalt. Dokumentlesing er ikke med. */
+export async function trialAgentOre(env: Env, orgId: string): Promise<number> {
+  const row = await first<{ used: number }>(
+    env.DB,
+    `SELECT COALESCE(SUM(billed_ore), 0) AS used FROM usage_ledger WHERE org_id = ? AND billable = 0 AND source IN ('chat', 'schedule')`,
+    orgId,
+  );
+  return row?.used ?? 0;
+}
+
+async function findPause(env: Env, orgId: string, scope: AiScope): Promise<AiPause | null> {
+  const org = await first<{ billing_status: string }>(env.DB, `SELECT billing_status FROM orgs WHERE id = ?`, orgId);
+  if (!hasPaidAccess(org?.billing_status)) {
+    if (scope === "document") return null;
+    return (await trialAgentOre(env, orgId)) >= FREE_AI_ORE ? { reason: "trial", limitOre: FREE_AI_ORE, resumesAt: null } : null;
+  }
   const usage = await usageThisMonth(env, orgId);
-  const pause = usage.paused && usage.limitOre !== null ? { limitOre: usage.limitOre, resumesAt: osloNextMonthStart() } : null;
-  pauseCache.set(orgId, { at: Date.now(), pause });
+  return usage.paused && usage.limitOre !== null ? { reason: "limit", limitOre: usage.limitOre, resumesAt: osloNextMonthStart() } : null;
+}
+
+/** Om AI er satt på pause. Mellomlagres litt, så dokumentimport ikke spør for hver fil. */
+export async function aiPause(env: Env, orgId: string, fresh = false, scope: AiScope = "agent"): Promise<AiPause | null> {
+  const key = `${scope}:${orgId}`;
+  const hit = pauseCache.get(key);
+  if (!fresh && hit && Date.now() - hit.at < 30_000) return hit.pause;
+  const pause = await findPause(env, orgId, scope);
+  pauseCache.set(key, { at: Date.now(), pause });
   return pause;
 }
 
 export function forgetAiPause(orgId: string): void {
-  pauseCache.delete(orgId);
+  pauseCache.delete(`agent:${orgId}`);
+  pauseCache.delete(`document:${orgId}`);
 }
 
 function kr(ore: number): string {
@@ -194,12 +246,16 @@ function osloDate(at: number): string {
 }
 
 export function aiPauseMessage(pause: AiPause): string {
+  if (pause.reason === "trial" || pause.resumesAt === null) {
+    return `Den gratis AI-bruken uten abonnement (${kr(pause.limitOre)}) er brukt opp. Start abonnementet under Abonnement for å bruke agentene videre.`;
+  }
   const reason =
     pause.limitOre > 0 ? `Månedsgrensen for ekstra AI-bruk (${kr(pause.limitOre)}) er nådd.` : "AI-bruken som følger med måneden, er brukt opp, og grensen for ekstra bruk er 0 kr.";
   return `${reason} Agentene er på pause til ${osloDate(pause.resumesAt)}, eller til en administrator hever grensen under Abonnement.`;
 }
 
 export async function assertAiAvailable(env: Env, orgId: string): Promise<void> {
+  if (seesProPlan()) return;
   const pause = await aiPause(env, orgId, true);
   if (pause) throw new ApiError(402, aiPauseMessage(pause));
 }

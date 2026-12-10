@@ -3,7 +3,8 @@ import { assertCanEdit, assertFullScope, canShareArtifact, scopeSql, sees } from
 import { all, first, insert } from "../lib/db";
 import { badRequest, notFound } from "../lib/http";
 import { newId, now, randomToken } from "../lib/util";
-import { SIDEBAR_ICONS, type Artifact, type ArtifactShareMode, type ArtifactVersion, type SidebarIcon, type SidebarPage } from "../../shared/types";
+import { SIDEBAR_ICONS, type Artifact, type ArtifactPlaceType, type ArtifactShareMode, type ArtifactVersion, type SidebarIcon, type SidebarPage } from "../../shared/types";
+import { partLabel, resolveWritableLocation, type Location } from "./portfolio";
 
 const MAX_HTML = 600_000;
 const MAX_SIDEBAR = 12;
@@ -56,30 +57,68 @@ export async function moveSidebar(env: Env, orgId: string, id: string, dir: -1 |
   await env.DB.batch(pages.map((p, n) => env.DB.prepare(`UPDATE artifacts SET sidebar_order = ? WHERE id = ? AND org_id = ?`).bind(n + 1, p.id, orgId)));
 }
 
-const SELECT = `SELECT a.*, b.name AS building_name FROM artifacts a LEFT JOIN buildings b ON b.id = a.building_id`;
+const SELECT = `SELECT a.*, b.name AS building_name, p.name AS property_name, s.name AS part_name, s.number AS part_number,
+    f.name AS floor_name, r.name AS room_name, r.number AS room_number
+  FROM artifacts a
+  LEFT JOIN properties p ON p.id = a.property_id
+  LEFT JOIN buildings b ON b.id = a.building_id
+  LEFT JOIN building_parts s ON s.id = a.part_id
+  LEFT JOIN floors f ON f.id = a.floor_id
+  LEFT JOIN rooms r ON r.id = a.room_id`;
+
+type ArtifactRow = Artifact & {
+  property_name?: string | null;
+  part_name?: string | null;
+  part_number?: string | null;
+  floor_name?: string | null;
+  room_name?: string | null;
+  room_number?: string | null;
+};
 
 export function shareModeOf(raw: unknown): ArtifactShareMode {
   return raw === "login" || raw === "link" ? raw : "off";
 }
 
 /** Listen skal ikke bære med seg delingslenken. Detaljen gjør det, for den som kan dele. */
-function presentArtifact(row: Artifact, token: boolean): Artifact {
-  return { ...row, share_mode: shareModeOf(row.share_mode), share_token: token ? (row.share_token ?? null) : null };
+function presentArtifact(row: ArtifactRow, token: boolean): Artifact {
+  const { property_name, part_name, part_number, floor_name, room_name, room_number, ...rest } = row;
+  const label = row.building_id
+    ? [
+        row.building_name,
+        part_name ? partLabel({ name: part_name, number: part_number ?? null }) : null,
+        floor_name,
+        room_name ? (room_number ? `${room_number} ${room_name}` : room_name) : null,
+      ]
+        .filter(Boolean)
+        .join(" › ")
+    : (property_name ?? null);
+  return { ...rest, place_tab: row.place_tab ? 1 : 0, place_label: label || null, share_mode: shareModeOf(row.share_mode), share_token: token ? (row.share_token ?? null) : null };
 }
 
-export async function listArtifacts(env: Env, orgId: string, f: { building_id?: string | null; property_id?: string | null } = {}) {
+export interface ArtifactFilter {
+  property_id?: string | null;
+  building_id?: string | null;
+  part_id?: string | null;
+  floor_id?: string | null;
+  room_id?: string | null;
+}
+
+export async function listArtifacts(env: Env, orgId: string, f: ArtifactFilter = {}) {
   const where = ["a.org_id = ?"];
   const params: unknown[] = [orgId];
   if (f.building_id) where.push("a.building_id = ?"), params.push(f.building_id);
   if (f.property_id) where.push("a.property_id = ?"), params.push(f.property_id);
+  if (f.part_id) where.push("a.part_id = ?"), params.push(f.part_id);
+  if (f.floor_id) where.push("a.floor_id = ?"), params.push(f.floor_id);
+  if (f.room_id) where.push("a.room_id = ?"), params.push(f.room_id);
   const scope = scopeSql({ building: "a.building_id", property: "a.property_id" });
   where.push(scope.sql), params.push(...scope.params);
-  const rows = await all<Artifact>(env.DB, `${SELECT} WHERE ${where.join(" AND ")} ORDER BY a.pinned DESC, a.updated_at DESC LIMIT 300`, ...params);
+  const rows = await all<ArtifactRow>(env.DB, `${SELECT} WHERE ${where.join(" AND ")} ORDER BY a.pinned DESC, a.updated_at DESC LIMIT 300`, ...params);
   return rows.map((row) => presentArtifact(row, false));
 }
 
 export async function getArtifact(env: Env, orgId: string, id: string): Promise<Artifact> {
-  const a = await first<Artifact>(env.DB, `${SELECT} WHERE a.id = ? AND a.org_id = ?`, id, orgId);
+  const a = await first<ArtifactRow>(env.DB, `${SELECT} WHERE a.id = ? AND a.org_id = ?`, id, orgId);
   if (!a || !sees(a)) throw notFound("Siden");
   return presentArtifact(a, canShareArtifact());
 }
@@ -123,23 +162,46 @@ function checkHtml(html: string) {
   if (html.length > MAX_HTML) throw badRequest("Siden er for stor (maks 600 kB)");
 }
 
+/** Stedet en side knyttes til, som felt på artifacts. null = ikke knyttet til noe sted. */
+export async function artifactPlace(env: Env, orgId: string, place: { type: ArtifactPlaceType; id: string } | null): Promise<Location> {
+  const input = place ? { [`${place.type}_id`]: place.id } : {};
+  return pagePlace(input, await resolveWritableLocation(env, orgId, input));
+}
+
+/**
+ * En side står på det mest presise stedet den ble knyttet til. En seksjon kan ha en etasje,
+ * men en side på seksjonen skal ikke også dukke opp på etasjen.
+ */
+function pagePlace(input: { part_id?: string | null; floor_id?: string | null; room_id?: string | null }, loc: Location): Location {
+  return input.part_id && !input.floor_id && !input.room_id ? { ...loc, floor_id: null } : loc;
+}
+
 export async function createArtifact(
   env: Env,
   orgId: string,
-  input: { title: string; description?: string | null; html: string; property_id?: string | null; building_id?: string | null; conversation_id?: string | null },
+  input: {
+    title: string;
+    description?: string | null;
+    html: string;
+    property_id?: string | null;
+    building_id?: string | null;
+    part_id?: string | null;
+    floor_id?: string | null;
+    room_id?: string | null;
+    place_tab?: boolean;
+    conversation_id?: string | null;
+  },
   actor: { userId?: string | null; agentId?: string | null },
 ): Promise<Artifact> {
   checkHtml(input.html);
-  let propertyId = input.property_id ?? null;
-  if (input.building_id) {
-    const b = await first<{ property_id: string }>(env.DB, `SELECT property_id FROM buildings WHERE id = ? AND org_id = ?`, input.building_id, orgId);
-    if (!b) throw notFound("Bygget");
-    propertyId = b.property_id;
-  } else if (propertyId) {
-    const p = await first(env.DB, `SELECT id FROM properties WHERE id = ? AND org_id = ?`, propertyId, orgId);
-    if (!p) throw notFound("Eiendommen");
-  }
-  assertCanEdit({ property_id: propertyId, building_id: input.building_id ?? null });
+  const requested = {
+    property_id: input.property_id ?? null,
+    building_id: input.building_id ?? null,
+    part_id: input.part_id ?? null,
+    floor_id: input.floor_id ?? null,
+    room_id: input.room_id ?? null,
+  };
+  const loc = pagePlace(requested, await resolveWritableLocation(env, orgId, requested));
   const id = newId("art");
   const t = now();
   const createdBy = actor.agentId ? `agent:${actor.agentId}` : `user:${actor.userId}`;
@@ -149,8 +211,8 @@ export async function createArtifact(
       org_id: orgId,
       title: input.title.slice(0, 200),
       description: input.description?.slice(0, 1000) ?? null,
-      property_id: propertyId,
-      building_id: input.building_id ?? null,
+      ...loc,
+      place_tab: Boolean(input.place_tab && (loc.building_id || loc.property_id)),
       current_version: 1,
       pinned: 0,
       created_by_user: actor.userId ?? null,
@@ -161,6 +223,32 @@ export async function createArtifact(
     }),
     insert(env.DB, "artifact_versions", { artifact_id: id, version: 1, html: input.html, note: "Første versjon", created_by: createdBy, created_at: t }),
   ]);
+  return getArtifact(env, orgId, id);
+}
+
+/**
+ * Knytter siden til et sted, eller løsner den (place = null).
+ * Fanen beholdes når stedet byttes, med mindre tab oppgis.
+ */
+export async function setArtifactPlace(
+  env: Env,
+  orgId: string,
+  id: string,
+  input: { place?: { type: ArtifactPlaceType; id: string } | null; tab?: boolean },
+): Promise<Artifact> {
+  const a = await getArtifact(env, orgId, id);
+  assertCanEdit(a);
+  const loc: Location =
+    input.place !== undefined
+      ? await artifactPlace(env, orgId, input.place)
+      : { property_id: a.property_id, building_id: a.building_id, part_id: a.part_id, floor_id: a.floor_id, room_id: a.room_id };
+  const placed = Boolean(loc.building_id || loc.property_id);
+  const tab = placed && (input.tab ?? Boolean(a.place_tab));
+  await env.DB.prepare(
+    `UPDATE artifacts SET property_id = ?, building_id = ?, part_id = ?, floor_id = ?, room_id = ?, place_tab = ?, updated_at = ? WHERE id = ? AND org_id = ?`,
+  )
+    .bind(loc.property_id, loc.building_id, loc.part_id, loc.floor_id, loc.room_id, tab ? 1 : 0, now(), id, orgId)
+    .run();
   return getArtifact(env, orgId, id);
 }
 

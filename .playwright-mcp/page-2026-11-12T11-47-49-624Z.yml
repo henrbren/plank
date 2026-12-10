@@ -1,0 +1,221 @@
+- generic [ref=f3e3]:
+  - complementary [ref=f3e4]:
+    - generic [ref=f3e5]:
+      - button "Test Plank" [ref=f3e9]:
+        - generic [ref=f3e16]:
+          - generic [ref=f3e17]: Test
+          - generic [ref=f3e18]: Plank
+      - button "Søk … ⌘K" [ref=f3e23]:
+        - generic [ref=f3e27]: Søk …
+        - generic [ref=f3e28]: ⌘K
+      - navigation [ref=f3e29]:
+        - link "Oversikt" [ref=f3e30] [cursor=pointer]:
+          - /url: /o/org_localtest
+        - link "Kart" [ref=f3e116] [cursor=pointer]:
+          - /url: /o/org_localtest/kart
+        - link "Oppgaver" [ref=f3e121] [cursor=pointer]:
+          - /url: /o/org_localtest/tasks
+        - link "Dokumenter" [ref=f3e127] [cursor=pointer]:
+          - /url: /o/org_localtest/documents
+        - link "Komponenter" [ref=f3e133] [cursor=pointer]:
+          - /url: /o/org_localtest/components
+        - link "Sider" [ref=f3e138] [cursor=pointer]:
+          - /url: /o/org_localtest/artifacts
+        - generic [ref=f3e146]:
+          - generic [ref=f3e147]: Mine sider
+          - generic [ref=f3e148]:
+            - link "Eiendomspuls – tilstand, oppgaver og dokumentasjon" [ref=f3e149] [cursor=pointer]:
+              - /url: /o/org_localtest/artifacts/art_0mv17y53dob3xyaplek
+            - link "Leverandører" [ref=f3e157] [cursor=pointer]:
+              - /url: /o/org_localtest/artifacts/art_0mw4yuvtcloa0ijjfte
+      - generic [ref=f3e36]:
+        - generic [ref=f3e37]: Portefølje
+        - button "Legg til" [ref=f3e41]
+      - generic [ref=f3e43]:
+        - generic [ref=f3e165]:
+          - generic [ref=f3e166]:
+            - button "Skjul" [ref=f3e167]
+            - link "Elvebakken borettslag (demo)" [ref=f3e170] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y526q8hzz4oabu
+          - generic [ref=f3e177]:
+            - button "Vis" [ref=f3e178]
+            - link "Blokk 1" [ref=f3e181] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y5266xh2e21l0p
+        - generic [ref=f3e188]:
+          - generic [ref=f3e189]:
+            - button "Skjul" [ref=f3e190]
+            - link "Sagbruket kontorpark (demo)" [ref=f3e193] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y525si45dvzten
+          - generic [ref=f3e200]:
+            - button "Vis" [ref=f3e201]
+            - link "Hovedbygg" [ref=f3e204] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525l7h3i1tkhe
+          - generic [ref=f3e212]:
+            - button "Vis" [ref=f3e213]
+            - link "Lagerhall" [ref=f3e216] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525xfez0xmsi5
+      - button "AI-bruk 0 %" [ref=f3e224]:
+        - generic [ref=f3e225]: AI-bruk
+        - generic [ref=f3e226]: 0 %
+      - button "H Henrik" [ref=f3e48]:
+        - generic [ref=f3e49]: H
+        - generic [ref=f3e50]: Henrik
+  - main [ref=f3e51]:
+    - generic [ref=f3e52]:
+      - generic [ref=f3e228]:
+        - generic [ref=f3e229]:
+          - generic [ref=f3e230]: 3 komponenter har service på overtid
+          - generic [ref=f3e231]: Se hva som bør gjøres først.
+        - link "Se service" [ref=f3e232] [cursor=pointer]:
+          - /url: /o/org_localtest/components?forfalt=1
+      - generic [ref=f3e53]:
+        - generic [ref=f3e55]:
+          - generic [ref=f3e61]:
+            - heading "Dokumenter" [level=1] [ref=f3e62]
+            - generic [ref=f3e63]: FDV-dokumentasjon, produktdatablad, tegninger, rapporter og IFC-modeller. Tekst hentes ut og indekseres automatisk.
+          - button "Last opp" [ref=f3e65]
+        - generic [ref=f3e69]:
+          - searchbox "Søk på navn, adresse eller nummer" [ref=f3e71]
+          - combobox [ref=f3e72]:
+            - option "Bygg og boenheter" [selected]
+            - option "Bare bygg"
+            - option "Bare boenheter"
+          - textbox "Søk i innholdet …" [ref=f3e77]
+        - paragraph [ref=f3e235]: 3 bygg · 2 boenheter
+        - generic [ref=f3e236]:
+          - button "Bygg 0 dokumenter Blokk 1 Elvebakken 10, 1960 Løken" [ref=f3e237] [cursor=pointer]:
+            - generic [ref=f3e238]:
+              - generic [ref=f3e239]: Bygg
+              - generic [ref=f3e240]: 0 dokumenter
+            - generic [ref=f3e241]: Blokk 1
+            - generic [ref=f3e242]: Elvebakken 10, 1960 Løken
+          - button "Bygg 5 dokumenter Hovedbygg Sagbruksveien 4, 0473 Oslo H0301, H0302 300112233" [ref=f3e243] [cursor=pointer]:
+            - generic [ref=f3e244]:
+              - generic [ref=f3e245]: Bygg
+              - generic [ref=f3e246]: 5 dokumenter
+            - generic [ref=f3e247]: Hovedbygg
+            - generic [ref=f3e248]: Sagbruksveien 4, 0473 Oslo
+            - generic [ref=f3e249]: H0301, H0302
+            - generic [ref=f3e250]: "300112233"
+          - button "Bygg 0 dokumenter Lagerhall Sagbruksveien 4, 0473 Oslo 300112234" [ref=f3e251] [cursor=pointer]:
+            - generic [ref=f3e252]:
+              - generic [ref=f3e253]: Bygg
+              - generic [ref=f3e254]: 0 dokumenter
+            - generic [ref=f3e255]: Lagerhall
+            - generic [ref=f3e256]: Sagbruksveien 4, 0473 Oslo
+            - generic [ref=f3e257]: "300112234"
+          - button "Boenhet 0 dokumenter Elvebakken borettslag (demo) Elvebakken 10, 1960 Løken gnr 88 / bnr 12" [ref=f3e258] [cursor=pointer]:
+            - generic [ref=f3e259]:
+              - generic [ref=f3e260]: Boenhet
+              - generic [ref=f3e261]: 0 dokumenter
+            - generic [ref=f3e262]: Elvebakken borettslag (demo)
+            - generic [ref=f3e263]: Elvebakken 10, 1960 Løken
+            - generic [ref=f3e264]: gnr 88 / bnr 12
+          - button "Boenhet 5 dokumenter Sagbruket kontorpark (demo) Sagbruksveien 4, 0473 Oslo H0301, H0302 gnr 220 / bnr 45" [ref=f3e265] [cursor=pointer]:
+            - generic [ref=f3e266]:
+              - generic [ref=f3e267]: Boenhet
+              - generic [ref=f3e268]: 5 dokumenter
+            - generic [ref=f3e269]: Sagbruket kontorpark (demo)
+            - generic [ref=f3e270]: Sagbruksveien 4, 0473 Oslo
+            - generic [ref=f3e271]: H0301, H0302
+            - generic [ref=f3e272]: gnr 220 / bnr 45
+        - dialog "Sagbruket kontorpark (demo)" [ref=f3e273]:
+          - generic [ref=f3e274]:
+            - button "Tilbake" [ref=f3e275]
+            - generic [ref=f3e276]:
+              - generic [ref=f3e277]: Sagbruket kontorpark (demo)
+              - generic [ref=f3e278]: Boenhet · H0301, H0302 · gnr 220 / bnr 45 · 5 dokumenter
+            - generic [ref=f3e279]:
+              - link "Åpne" [ref=f3e375] [cursor=pointer]:
+                - /url: /o/org_localtest/documents/doc_0mv17y52eu7me183y05
+              - link "Last ned" [ref=f3e281] [cursor=pointer]:
+                - /url: /api/orgs/org_localtest/documents/doc_0mv17y52eu7me183y05/file?download=1
+          - generic [ref=f3e285]:
+            - generic [ref=f3e286]:
+              - generic [ref=f3e288]:
+                - button "Hovedbygg – arkitektmodell (IFC) Hovedbygg · 9. okt. 2026" [ref=f3e289]:
+                  - generic [ref=f3e290]: Hovedbygg – arkitektmodell (IFC)
+                  - generic [ref=f3e291]: Hovedbygg · 9. okt. 2026
+                - button "Liftverk LV-630 – serviceavtale og periodisk kontroll Hovedbygg · 9. okt. 2026" [ref=f3e292]:
+                  - generic [ref=f3e293]: Liftverk LV-630 – serviceavtale og periodisk kontroll
+                  - generic [ref=f3e294]: Hovedbygg · 9. okt. 2026
+                - button "Tilstandsanalyse Sagbruket kontorpark 2025 (NS 3424) Hovedbygg · 9. okt. 2026" [ref=f3e295]:
+                  - generic [ref=f3e296]: Tilstandsanalyse Sagbruket kontorpark 2025 (NS 3424)
+                  - generic [ref=f3e297]: Hovedbygg · 9. okt. 2026
+                - button "Brannalarmanlegg Hovedbygg – FDV-dokumentasjon Hovedbygg · 9. okt. 2026" [ref=f3e298]:
+                  - generic [ref=f3e299]: Brannalarmanlegg Hovedbygg – FDV-dokumentasjon
+                  - generic [ref=f3e300]: Hovedbygg · 9. okt. 2026
+                - button "Nordluft NL-4000 – drifts- og vedlikeholdsinstruks Hovedbygg · 9. okt. 2026" [active] [ref=f3e301]:
+                  - generic [ref=f3e302]: Nordluft NL-4000 – drifts- og vedlikeholdsinstruks
+                  - generic [ref=f3e303]: Hovedbygg · 9. okt. 2026
+              - generic [ref=f3e376]:
+                - generic [ref=f3e377]: Dokumentet kan ikke vises her.
+                - link "Åpne dokumentet" [ref=f3e378] [cursor=pointer]:
+                  - /url: /o/org_localtest/documents/doc_0mv17y52eu7me183y05
+            - complementary [ref=f3e308]:
+              - generic [ref=f3e309]:
+                - generic [ref=f3e310]: Om dokumentet
+                - generic [ref=f3e312]:
+                  - heading "Nordluft NL-4000 – drifts- og vedlikeholdsinstruks" [level=2] [ref=f3e380]
+                  - generic [ref=f3e381]: Bruks- og vedlikeholdsanvisning
+                  - generic [ref=f3e383]:
+                    - heading "Sammendrag" [level=3] [ref=f3e384]
+                    - paragraph [ref=f3e385]: Instruks for drift og vedlikehold av ventilasjonsaggregat VA01, med serviceintervaller og sjekkpunkter.
+                  - generic [ref=f3e386]:
+                    - heading "Detaljer" [level=3] [ref=f3e387]
+                    - generic [ref=f3e388]:
+                      - generic [ref=f3e389]:
+                        - term [ref=f3e390]: NS 3451
+                        - definition [ref=f3e391]: "36"
+                      - generic [ref=f3e392]:
+                        - term [ref=f3e393]: Bygg
+                        - definition [ref=f3e394]:
+                          - link "Hovedbygg" [ref=f3e395] [cursor=pointer]:
+                            - /url: /o/org_localtest/buildings/bld_0mv17y525l7h3i1tkhe
+                      - generic [ref=f3e396]:
+                        - term [ref=f3e397]: Komponent
+                        - definition [ref=f3e398]:
+                          - link "Åpne komponenten" [ref=f3e399] [cursor=pointer]:
+                            - /url: /o/org_localtest/components/cmp_0mv17y526f28dm76g11
+                      - generic [ref=f3e400]:
+                        - term [ref=f3e401]: Fil
+                        - definition [ref=f3e402]: nordluft-nl4000-fdv.md
+                      - generic [ref=f3e403]:
+                        - term [ref=f3e404]: Størrelse
+                        - definition [ref=f3e405]: 1 kB
+                      - generic [ref=f3e406]:
+                        - term [ref=f3e407]: Tegn
+                        - definition [ref=f3e408]: 1 417
+                      - generic [ref=f3e409]:
+                        - term [ref=f3e410]: Lastet opp
+                        - definition [ref=f3e411]: 9. okt., 19:07
+                - generic [ref=f3e412]:
+                  - generic [ref=f3e413]: Spør om dokumentet
+                  - generic [ref=f3e416]:
+                    - button "Oppsummer" [ref=f3e417]
+                    - button "Vedlikehold" [ref=f3e418]
+                    - button "Lag oppgaver" [ref=f3e419]
+                  - generic [ref=f3e421]:
+                    - textbox "Spør om denne filen" [ref=f3e422]
+                    - button "Send" [disabled] [ref=f3e423]
+  - complementary [ref=f3e81]:
+    - generic [ref=f3e82]:
+      - button "Hjelp" [ref=f3e351]:
+        - generic "Gnisten" [ref=f3e352]
+      - button "Historikk" [ref=f3e91]
+      - button "Ny samtale" [ref=f3e96]
+      - button "Lukk panel (⌘J)" [ref=f3e98]
+    - generic [ref=f3e103]:
+      - generic [ref=f3e360]:
+        - generic "Gnisten" [ref=f3e361]
+        - generic [ref=f3e369]: Hjelp
+        - generic [ref=f3e370]: Forklarer hvordan Plank brukes, og holder hjelpesenteret oppdatert med skjermbilder.
+      - generic [ref=f3e104]:
+        - button "Hvordan laster jeg opp FDV-dokumentasjon?" [ref=f3e371]
+        - button "Hvordan registrerer jeg et avvik?" [ref=f3e372]
+        - button "Hvor ser jeg service som forfaller?" [ref=f3e373]
+    - generic [ref=f3e109]:
+      - textbox "Spør Hjelp …" [ref=f3e374]
+      - generic [ref=f3e111]:
+        - generic [ref=f3e112]: Enter sender · Shift+Enter ny linje
+        - button "Send" [disabled] [ref=f3e113]

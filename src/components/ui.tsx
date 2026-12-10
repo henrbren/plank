@@ -89,9 +89,25 @@ export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTM
   },
 );
 
-export function ButtonLink({ to, variant = "secondary", size = "md", icon, children, className }: { to: string; variant?: Variant; size?: Size; icon?: ReactNode; children?: ReactNode; className?: string }) {
+export function ButtonLink({
+  to,
+  variant = "secondary",
+  size = "md",
+  icon,
+  children,
+  className,
+  newTab,
+}: {
+  to: string;
+  variant?: Variant;
+  size?: Size;
+  icon?: ReactNode;
+  children?: ReactNode;
+  className?: string;
+  newTab?: boolean;
+}) {
   return (
-    <Link to={to} className={cn("inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-colors", variants[variant], sizes[size], className)}>
+    <Link to={to} target={newTab ? "_blank" : undefined} rel={newTab ? "noreferrer" : undefined} className={cn("inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-colors", variants[variant], sizes[size], className)}>
       {icon}
       {children}
     </Link>
@@ -422,12 +438,27 @@ export function Menu({
   );
 }
 
-export function MenuItem({ onClick, icon, children, danger, active }: { onClick?: () => void; icon?: ReactNode; children: ReactNode; danger?: boolean; active?: boolean }) {
+export function MenuItem({
+  onClick,
+  icon,
+  children,
+  danger,
+  active,
+  disabled,
+}: {
+  onClick?: () => void;
+  icon?: ReactNode;
+  children: ReactNode;
+  danger?: boolean;
+  active?: boolean;
+  disabled?: boolean;
+}) {
   return (
     <button
       onClick={onClick}
+      disabled={disabled}
       className={cn(
-        "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13.5px] transition-colors hover:bg-panel-2",
+        "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13.5px] transition-colors hover:bg-panel-2 disabled:pointer-events-none disabled:opacity-45",
         danger ? "text-bad" : "text-ink",
         active && "bg-panel-2",
       )}

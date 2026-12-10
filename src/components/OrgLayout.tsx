@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Navigate, NavLink, Outlet, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart3,
   Bell,
+  Blocks,
   Bot,
   Building2,
   Calendar,
@@ -25,12 +26,16 @@ import {
   LayoutDashboard,
   Leaf,
   ListChecks,
+  Lock,
+  LogIn,
   LogOut,
   Map,
   MapPin,
+  Maximize2,
   Menu as MenuIcon,
   Monitor,
   Moon,
+  MousePointerClick,
   PanelRightOpen,
   Shield,
   Plus,
@@ -42,14 +47,16 @@ import {
   Table,
   Thermometer,
   UserPlus,
+  Truck,
   Users,
   Wrench,
   X,
   Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import type { Member, SidebarPage, TreeProperty } from "@shared/types";
+import { partLabel, type Member, type OrgSummary, type SidebarPage, type TreePart, type TreeProperty } from "@shared/types";
 import { placeImageUrl } from "@/features/places/PlacePhoto";
+import { PortfolioExplorer } from "@/features/places/PortfolioExplorer";
 import { UsageMeter } from "@/features/billing/UsageMeter";
 import { BackgroundImport } from "@/features/onboarding/Funnel";
 import { useBrand } from "@/lib/brand";
@@ -65,21 +72,43 @@ import { StartGuideProvider, useOpenGuide } from "@/features/onboarding/StartGui
 import { CommandPalette } from "./CommandPalette";
 import { PropertyFormModal } from "./forms";
 import { InviteModal } from "@/pages/access";
+import { stopImpersonation } from "./ImpersonationBar";
+import { ClickRecorder } from "@/features/clicks/ClickRecorder";
+
+const ClickMapOverlay = lazy(() => import("@/features/clicks/ClickMapOverlay"));
 
 export function OrgLayout() {
   const { orgId } = useParams();
   const me = useMe();
-  if (me.isLoading) return <Loading />;
+  const member = me.data?.orgs.find((o) => o.id === orgId);
+  const support = useQuery({
+    queryKey: ["admin", "view", orgId],
+    queryFn: () => api<OrgSummary>(`/admin/orgs/${orgId}/view`),
+    enabled: Boolean(me.data?.platformAdmin && orgId && !member),
+    staleTime: Infinity,
+    retry: false,
+  });
+  if (me.isLoading || support.isLoading) return <Loading />;
   if (me.error || !me.data) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname)}`} replace />;
-  const org = me.data.orgs.find((o) => o.id === orgId);
+  const org = member ?? support.data;
   if (!org) return <Navigate to="/" replace />;
+  if (org.suspended && !me.data.platformAdmin) return <SuspendedOrg name={org.name} others={me.data.orgs.filter((o) => o.id !== org.id && !o.suspended)} />;
   try {
     localStorage.setItem("plank-last-org", org.id);
   } catch {
     /* ignorer */
   }
   return (
-    <OrgProvider value={{ orgId: org.id, org, me: me.data, isAdmin: org.role !== "member", canEdit: org.can_edit !== false, limited: Boolean(org.limited) }}>
+    <OrgProvider
+      value={{
+        orgId: org.id,
+        org,
+        me: me.data,
+        isAdmin: org.role !== "member",
+        canEdit: org.can_edit !== false,
+        limited: Boolean(org.limited),
+      }}
+    >
       <FocusProvider>
         <AgentPanelProvider orgId={org.id}>
           <Shell />
@@ -89,13 +118,89 @@ export function OrgLayout() {
   );
 }
 
+function SuspendedOrg({ name, others }: { name: string; others: OrgSummary[] }) {
+  return (
+    <div className="mx-auto max-w-md px-6 py-24 text-center">
+      <Lock className="mx-auto size-8 text-muted" />
+      <h1 className="mt-4 text-[20px] font-semibold">{name} er stengt</h1>
+      <p className="mt-2 text-[14px] text-muted">Kontoen er midlertidig stengt. Ta kontakt med Plank for å åpne den igjen.</p>
+      {others.length > 0 && (
+        <div className="mt-6 flex flex-col gap-1.5">
+          {others.map((o) => (
+            <Link key={o.id} to={`/o/${o.id}`} className="text-[13.5px] text-accent hover:underline">
+              Gå til {o.name}
+            </Link>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface ClickMapToggle {
+  clickMap: boolean;
+  onClickMap: () => void;
+}
+
+function ClickMapButton({ clickMap, onClickMap }: ClickMapToggle) {
+  return (
+    <button type="button" onClick={onClickMap} className="flex shrink-0 items-center gap-1 font-medium underline-offset-2 hover:underline">
+      <MousePointerClick className="size-3.5" />
+      {clickMap ? "Skjul klikkart" : "Klikkart"}
+    </button>
+  );
+}
+
+function SupportBanner(toggle: ClickMapToggle) {
+  const { orgId, org } = useOrg();
+  if (!org.support) return null;
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-warn/30 bg-warn-soft px-4 py-2 text-[13px] text-warn">
+      <Eye className="size-4 shrink-0" />
+      <span className="min-w-0 flex-1">Du ser {org.name} som plattformadministrator, med lesetilgang. Besøket logges.</span>
+      <ClickMapButton {...toggle} />
+      <Link to={`/admin/orgs/${orgId}`} className="shrink-0 font-medium underline-offset-2 hover:underline">
+        Tilbake til admin
+      </Link>
+    </div>
+  );
+}
+
+/** «Logg inn som»: alltid synlig, så plattformadmin ikke glemmer hvem de er */
+function ImpersonationBanner(toggle: ClickMapToggle) {
+  const { me } = useOrg();
+  const [busy, setBusy] = useState(false);
+  if (!me.impersonator) return null;
+  const stop = async () => {
+    setBusy(true);
+    await stopImpersonation(me.user.id);
+  };
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-bad/30 bg-bad-soft px-4 py-2 text-[13px] text-bad">
+      <LogIn className="size-4 shrink-0" />
+      <span className="min-w-0 flex-1">
+        Du er logget inn som <strong className="font-semibold">{me.user.email}</strong>. Endringer logges med navnet ditt i tillegg.
+      </span>
+      <ClickMapButton {...toggle} />
+      <button type="button" disabled={busy} onClick={() => void stop()} className="shrink-0 font-medium underline-offset-2 hover:underline disabled:opacity-60">
+        {busy ? "Avslutter …" : "Avslutt"}
+      </button>
+    </div>
+  );
+}
+
 function Shell() {
   const panel = useAgentPanel();
+  const { orgId, me } = useOrg();
+  const [clickMap, setClickMap] = useState(false);
+  const toggle = { clickMap, onClickMap: () => setClickMap((on) => !on) };
   const [navOpen, setNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const onArtifact = /\/artifacts\/[^/]+$/.test(location.pathname);
+  // Dokumentutforskeren fyller hele flaten og har egen luft nederst
+  const fullHeight = onArtifact || /\/documents$/.test(location.pathname);
 
   useEffect(() => setNavOpen(false), [location.pathname]);
 
@@ -105,6 +210,16 @@ function Shell() {
     next.delete("oppsett");
     setParams(next, { replace: true });
   }, [params, setParams]);
+
+  // Lenker (f.eks. fra QR-merket) kan åpne agenten med et spørsmål
+  useEffect(() => {
+    const question = params.get("spor")?.trim();
+    if (!question) return;
+    const next = new URLSearchParams(params);
+    next.delete("spor");
+    setParams(next, { replace: true });
+    panel.ask(question.slice(0, 500));
+  }, [params, setParams, panel]);
 
   useEffect(() => {
     const fn = (e: KeyboardEvent) => {
@@ -124,53 +239,63 @@ function Shell() {
 
   return (
     <StartGuideProvider>
-    <div className="flex h-full overflow-hidden">
-      {/* Sidepanel */}
-      <aside
-        className={cn(
-          "fixed inset-y-0 left-0 z-40 w-[264px] shrink-0 border-r border-nav-line bg-nav text-nav-ink transition-transform lg:static lg:translate-x-0",
-          navOpen ? "translate-x-0 shadow-pop" : "-translate-x-full",
-        )}
-      >
-        <Sidebar onSearch={() => setPaletteOpen(true)} />
-      </aside>
-      {navOpen && <div className="fixed inset-0 z-30 bg-black/30 lg:hidden" onClick={() => setNavOpen(false)} />}
-
-      {/* Hovedinnhold */}
-      <main className="flex min-w-0 flex-1 flex-col">
-        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-panel px-3 lg:hidden">
-          <IconButton label="Meny" onClick={() => setNavOpen(true)}>
-            <MenuIcon className="size-5" />
-          </IconButton>
-          <Logo />
-          <div className="flex-1" />
-          <IconButton label="Søk" onClick={() => setPaletteOpen(true)}>
-            <Search className="size-4.5" />
-          </IconButton>
-          <IconButton label="Agent" onClick={() => panel.setOpen(true)}>
-            <PanelRightOpen className="size-4.5" />
-          </IconButton>
-        </div>
-        <div className={cn("@container min-h-0 flex-1 overflow-y-auto", !panel.open && !onArtifact && "lg:pb-20")}>
-          <NextStepBar />
-          <Outlet />
-        </div>
-      </main>
-
-      {/* Agentpanel */}
-      <AgentPanel />
-      {!panel.open && !onArtifact && (
-        <button
-          onClick={() => panel.setOpen(true)}
-          className="fixed right-5 bottom-5 z-20 hidden items-center gap-2 rounded-full border border-line bg-ink px-4 py-2.5 text-[13.5px] font-medium text-bg shadow-pop transition-transform hover:scale-[1.03] lg:flex"
-        >
-          <Bot className="size-4" />
-          Spør en agent
-          <kbd className="ml-1 rounded bg-bg/15 px-1.5 text-[11px]">⌘J</kbd>
-        </button>
+      {!me.platformAdmin && !me.impersonator && <ClickRecorder orgId={orgId} />}
+      {clickMap && (
+        <Suspense fallback={null}>
+          <ClickMapOverlay orgId={orgId} userId={me.impersonator ? me.user.id : null} onClose={() => setClickMap(false)} />
+        </Suspense>
       )}
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
-    </div>
+      <div className="flex h-full overflow-hidden">
+        {/* Sidepanel */}
+        <aside
+          className={cn(
+            "fixed inset-y-0 left-0 z-40 w-[264px] shrink-0 border-r border-nav-line bg-nav text-nav-ink transition-transform lg:static lg:translate-x-0",
+            navOpen ? "translate-x-0 shadow-pop" : "-translate-x-full",
+          )}
+        >
+          <Sidebar onSearch={() => setPaletteOpen(true)} />
+        </aside>
+        {navOpen && <div className="fixed inset-0 z-30 bg-black/30 lg:hidden" onClick={() => setNavOpen(false)} />}
+
+        {/* Hovedinnhold */}
+        <main className="flex min-w-0 flex-1 flex-col">
+          <ImpersonationBanner {...toggle} />
+          <SupportBanner {...toggle} />
+          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-panel px-3 lg:hidden">
+            <IconButton label="Meny" onClick={() => setNavOpen(true)}>
+              <MenuIcon className="size-5" />
+            </IconButton>
+            <Logo />
+            <div className="flex-1" />
+            <IconButton label="Søk" onClick={() => setPaletteOpen(true)}>
+              <Search className="size-4.5" />
+            </IconButton>
+            <IconButton label="Agent" onClick={() => panel.setOpen(true)} className="relative">
+              <PanelRightOpen className="size-4.5" />
+              {panel.unread && <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-accent ring-2 ring-panel" />}
+            </IconButton>
+          </div>
+          <div className={cn("@container min-h-0 flex-1 overflow-y-auto", !panel.open && !fullHeight && "lg:pb-20")}>
+            <NextStepBar />
+            <Outlet />
+          </div>
+        </main>
+
+        {/* Agentpanel */}
+        <AgentPanel />
+        {!panel.open && !onArtifact && (
+          <button
+            onClick={() => panel.setOpen(true)}
+            className="fixed right-5 bottom-5 z-20 hidden items-center gap-2 rounded-full border border-line bg-ink px-4 py-2.5 text-[13.5px] font-medium text-bg shadow-pop transition-transform hover:scale-[1.03] lg:flex"
+          >
+            <Bot className="size-4" />
+            {panel.unread ? "Nytt svar fra agenten" : "Spør en agent"}
+            <kbd className="ml-1 rounded bg-bg/15 px-1.5 text-[11px]">⌘J</kbd>
+            {panel.unread && <span className="absolute -top-0.5 -right-0.5 size-3 animate-pulse rounded-full bg-accent ring-2 ring-bg" />}
+          </button>
+        )}
+        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      </div>
     </StartGuideProvider>
   );
 }
@@ -215,9 +340,10 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
   const base = `/o/${orgId}`;
 
   const logout = async () => {
-    await api("/auth/logout", { method: "POST" });
+    const r = await api<{ restored?: boolean }>("/auth/logout", { method: "POST" });
     qc.clear();
-    navigate("/login");
+    if (r.restored) window.location.href = `/admin/brukere/${me.user.id}`;
+    else navigate("/login");
   };
 
   return (
@@ -253,6 +379,40 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
                   {o.name}
                 </MenuItem>
               ))}
+              {(me.suppliers?.length ?? 0) > 0 && (
+                <>
+                  <div className="px-2.5 pt-2 pb-1 text-[11.5px] font-medium text-muted">Som leverandør</div>
+                  {me.suppliers!.map((s) => (
+                    <MenuItem
+                      key={s.id}
+                      icon={<Truck className="size-4" />}
+                      onClick={() => {
+                        close();
+                        navigate(`/leverandor/${s.id}`);
+                      }}
+                    >
+                      {s.name}
+                    </MenuItem>
+                  ))}
+                </>
+              )}
+              {(me.joinable?.length ?? 0) > 0 && (
+                <>
+                  <div className="px-2.5 pt-2 pb-1 text-[11.5px] font-medium text-muted">Kan bli med i</div>
+                  {me.joinable!.map((j) => (
+                    <MenuItem
+                      key={j.org_id}
+                      icon={<UserPlus className="size-4" />}
+                      onClick={() => {
+                        close();
+                        navigate("/bli-med");
+                      }}
+                    >
+                      {j.org_name}
+                    </MenuItem>
+                  ))}
+                </>
+              )}
               <div className="my-1 border-t border-line" />
               <MenuItem
                 icon={<Plus className="size-4" />}
@@ -288,11 +448,11 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
 
       <nav className="mt-3 flex min-w-0 flex-col gap-0.5 overflow-x-hidden px-2.5">
         {nav.lease ? (
-          <NavItem to={base} end icon={<House />} label="Pult" forceActive={location.pathname.startsWith(`${base}/pult/`)} />
+          <NavItem to={base} end icon={<House />} label="Utleie" forceActive={location.pathname.startsWith(`${base}/pult/`)} />
         ) : (
           <NavItem to={base} end icon={<House />} label="Oversikt" />
         )}
-        {nav.utleie && !nav.lease && <NavItem to={`${base}/pult`} icon={<KeyRound />} label="Pult" forceActive={location.pathname.startsWith(`${base}/pult/`)} />}
+        {nav.utleie && !nav.lease && <NavItem to={`${base}/pult`} icon={<KeyRound />} label="Utleie" forceActive={location.pathname.startsWith(`${base}/pult/`)} />}
         {nav.lease && nav.drift && <NavItem to={`${base}/drift`} icon={<BarChart3 />} label="Drift" />}
         {nav.kart && <NavItem to={`${base}/kart`} icon={<Map />} label="Kart" />}
         {nav.tasks && <NavItem to={`${base}/tasks`} icon={<SquareCheck />} label="Oppgaver" />}
@@ -347,7 +507,7 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
                     navigate("/admin");
                   }}
                 >
-                  Kunder
+                  Plattformadmin
                 </MenuItem>
               )}
               <MenuItem
@@ -558,8 +718,12 @@ function floorHit(floor: TreeFloor, q: string) {
   return includes(floor.name, q) || floor.rooms.some((room) => roomHit(room, q));
 }
 
+function partHit(part: TreePart, q: string) {
+  return includes(part.name, q) || includes(part.number, q);
+}
+
 function buildingDeep(building: TreeBuilding, q: string) {
-  return building.floors.some((floor) => floorHit(floor, q));
+  return building.floors.some((floor) => floorHit(floor, q)) || building.parts.some((part) => partHit(part, q));
 }
 
 function pathHas(pathname: string, kind: string, id: string) {
@@ -571,7 +735,7 @@ function floorPinned(floor: TreeFloor, pathname: string) {
 }
 
 function buildingPinned(building: TreeBuilding, pathname: string) {
-  return pathHas(pathname, "buildings", building.id) || building.floors.some((floor) => floorPinned(floor, pathname));
+  return pathHas(pathname, "buildings", building.id) || building.floors.some((floor) => floorPinned(floor, pathname)) || building.parts.some((part) => pathHas(pathname, "parts", part.id));
 }
 
 function propertyPinned(property: TreeProperty, pathname: string) {
@@ -614,6 +778,7 @@ function Portfolio({
   const location = useLocation();
   const scroller = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
+  const [explorer, setExplorer] = useState<string | null>(null);
   const q = query.trim().toLocaleLowerCase("nb");
   const properties = tree ?? [];
   const buildingCount = useMemo(() => properties.reduce((sum, property) => sum + property.buildings.length, 0), [properties]);
@@ -639,6 +804,12 @@ function Portfolio({
           <div className="text-[11.5px] font-semibold tracking-wide text-nav-muted uppercase">Portefølje</div>
           {many && tree && <div className="text-[11px] text-nav-muted">{portfolioCount(properties.length, buildingCount)}</div>}
         </div>
+        <div className="flex items-center">
+        {properties.length > 0 && (
+          <IconButton label="Åpne porteføljen" onClick={() => setExplorer(query)} className="text-nav-muted hover:bg-nav-hover hover:text-nav-ink">
+            <Maximize2 className="size-3.5" />
+          </IconButton>
+        )}
         {canAdd && (
           <Menu
             align="end"
@@ -681,12 +852,16 @@ function Portfolio({
             )}
           </Menu>
         )}
+        </div>
       </div>
       {many && (
         <div className="relative px-2.5 pb-1.5">
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") setExplorer(query);
+            }}
             placeholder="Filtrer eiendommer og bygg …"
             aria-label="Filtrer eiendommer og bygg"
             className="h-7 w-full rounded-md border border-nav-line bg-nav-field px-2 pr-7 text-[12.5px] text-nav-ink outline-none placeholder:text-nav-muted"
@@ -709,6 +884,7 @@ function Portfolio({
           <PropertyNode key={property.id} property={property} fallbackOpen={fallbackOpen} q={q} />
         ))}
       </div>
+      {explorer !== null && <PortfolioExplorer tree={properties} initialQuery={explorer} onClose={() => setExplorer(null)} />}
     </>
   );
 }
@@ -786,12 +962,23 @@ function BuildingNode({ building, q }: { building: TreeBuilding; q: string }) {
   const { orgId } = useOrg();
   const { pathname } = useLocation();
   const nameHit = includes(building.name, q);
+  const browsing = q === "" || nameHit;
+  const parts = useMemo(() => {
+    if (browsing) return building.parts.filter((part) => !part.parent_id);
+    return building.parts.filter((part) => partHit(part, q));
+  }, [building.parts, browsing, q]);
+  const floorIds = useMemo(() => new Set(building.floors.map((floor) => floor.id)), [building.floors]);
+  const loose = parts.filter((part) => !part.floor_id || !floorIds.has(part.floor_id));
   const floors = useMemo(() => {
     const sorted = [...building.floors].sort((a, b) => b.level - a.level);
-    if (q === "" || nameHit) return sorted;
-    return sorted.filter((floor) => floorHit(floor, q));
-  }, [building.floors, nameHit, q]);
-  const [open, toggle] = useShown(building.id, false, buildingPinned(building, pathname), pathname, q !== "" && !nameHit && floors.length > 0 ? q : "");
+    if (browsing) {
+      // Etasjer som bare har enheter i oppganger, vises som overskrifter i oppgangene
+      const inGroups = new Set(building.parts.filter((part) => part.parent_id && part.floor_id).map((part) => part.floor_id));
+      return sorted.filter((floor) => floor.rooms.length > 0 || parts.some((part) => part.floor_id === floor.id) || !inGroups.has(floor.id));
+    }
+    return sorted.filter((floor) => floorHit(floor, q) || parts.some((part) => part.floor_id === floor.id));
+  }, [building.floors, building.parts, browsing, parts, q]);
+  const [open, toggle] = useShown(building.id, false, buildingPinned(building, pathname), pathname, q !== "" && !nameHit && floors.length + parts.length > 0 ? q : "");
   return (
     <div>
       <TreeRow
@@ -799,21 +986,111 @@ function BuildingNode({ building, q }: { building: TreeBuilding; q: string }) {
         icon={building.has_image ? <img src={placeImageUrl(orgId, "buildings", building.id, building.updated_at)} alt="" className="size-4 rounded-[4px] object-cover" /> : <Building2 />}
         label={building.name}
         depth={1}
-        expandable={floors.length > 0}
+        expandable={floors.length + parts.length > 0}
         open={open}
         onToggle={toggle}
       />
-      {open && floors.map((floor) => <FloorNode key={floor.id} floor={floor} q={q} />)}
+      {open && loose.map((part) => <PartNode key={part.id} part={part} all={browsing ? building.parts : []} floors={building.floors} depth={2} />)}
+      {open &&
+        floors.map((floor) => (
+          <FloorNode
+            key={floor.id}
+            floor={floor}
+            q={q}
+            parts={parts.filter((part) => part.floor_id === floor.id)}
+            all={browsing ? building.parts : []}
+            floors={building.floors}
+          />
+        ))}
     </div>
   );
 }
 
-function FloorNode({ floor, q }: { floor: TreeFloor; q: string }) {
+/** Enhetene under en oppgang gruppert etter etasje, øverst først. Tom når alle ligger i samme etasje. */
+function floorGroups(parts: TreePart[], floors: TreeFloor[]): { floor: TreeFloor | null; parts: TreePart[] }[] {
+  const byId = new globalThis.Map(floors.map((floor) => [floor.id, floor]));
+  const groups = new globalThis.Map<string, { floor: TreeFloor | null; parts: TreePart[] }>();
+  for (const part of parts) {
+    const floor = (part.floor_id && byId.get(part.floor_id)) || null;
+    const group = groups.get(floor?.id ?? "") ?? { floor, parts: [] };
+    group.parts.push(part);
+    groups.set(floor?.id ?? "", group);
+  }
+  if (!groups.size || (groups.size === 1 && groups.has(""))) return [];
+  return [...groups.values()].sort((a, b) => (b.floor?.level ?? -Infinity) - (a.floor?.level ?? -Infinity));
+}
+
+function PartNode({ part, all, floors, depth }: { part: TreePart; all: TreePart[]; floors: TreeFloor[]; depth: number }) {
+  const { orgId } = useOrg();
+  const { pathname } = useLocation();
+  const children = all.filter((child) => child.parent_id === part.id);
+  const pinned = children.some((child) => pathHas(pathname, "parts", child.id));
+  const [open, toggle] = useShown(part.id, false, pinned, pathname, "");
+  const groups = open && depth < 6 ? floorGroups(children, floors) : [];
+  const child = (c: TreePart) => <PartNode key={c.id} part={c} all={all} floors={floors} depth={depth + 1} />;
+  return (
+    <div>
+      <TreeRow
+        to={`/o/${orgId}/parts/${part.id}`}
+        icon={<Blocks />}
+        label={partLabel(part)}
+        depth={depth}
+        expandable={children.length > 0 && depth < 6}
+        open={open}
+        onToggle={toggle}
+        sub={!open && children.length ? String(children.length) : null}
+      />
+      {open &&
+        depth < 6 &&
+        (groups.length
+          ? groups.map((group) =>
+              group.floor ? (
+                <FloorGroupNode key={group.floor.id} owner={part.id} floor={group.floor} parts={group.parts} all={all} floors={floors} depth={depth + 1} />
+              ) : (
+                <div key="">
+                  <div className="flex h-6 items-end pb-0.5 text-[11px] text-nav-muted" style={{ paddingLeft: (depth + 1) * 12 + 22 }}>
+                    Uten etasje
+                  </div>
+                  {group.parts.map(child)}
+                </div>
+              ),
+            )
+          : children.map(child))}
+    </div>
+  );
+}
+
+/** En etasje inni en oppgang. Lukket som etasjene rett under bygget, og åpen når en av enhetene er valgt. */
+function FloorGroupNode({ owner, floor, parts, all, floors, depth }: { owner: string; floor: TreeFloor; parts: TreePart[]; all: TreePart[]; floors: TreeFloor[]; depth: number }) {
+  const { orgId } = useOrg();
+  const { pathname } = useLocation();
+  const pinned = parts.some((part) => pathHas(pathname, "parts", part.id) || all.some((c) => c.parent_id === part.id && pathHas(pathname, "parts", c.id)));
+  const [open, toggle] = useShown(`${owner}:${floor.id}`, false, pinned, pathname, "");
+  return (
+    <div>
+      <TreeRow
+        to={`/o/${orgId}/floors/${floor.id}`}
+        icon={<Layers />}
+        label={floor.name}
+        depth={depth}
+        expandable
+        open={open}
+        onToggle={toggle}
+        sub={!open ? String(parts.length) : null}
+      />
+      {open && parts.map((part) => <PartNode key={part.id} part={part} all={all} floors={floors} depth={depth + 1} />)}
+    </div>
+  );
+}
+
+function FloorNode({ floor, q, parts, all, floors }: { floor: TreeFloor; q: string; parts: TreePart[]; all: TreePart[]; floors: TreeFloor[] }) {
   const { orgId } = useOrg();
   const { pathname } = useLocation();
   const nameHit = includes(floor.name, q);
   const rooms = q === "" || nameHit ? floor.rooms : floor.rooms.filter((room) => roomHit(room, q));
-  const [open, toggle] = useShown(floor.id, false, floorPinned(floor, pathname), pathname, q !== "" && !nameHit && rooms.length > 0 ? q : "");
+  const pinned = floorPinned(floor, pathname) || parts.some((part) => pathHas(pathname, "parts", part.id) || all.some((c) => c.parent_id === part.id && pathHas(pathname, "parts", c.id)));
+  const [open, toggle] = useShown(floor.id, false, pinned, pathname, q !== "" && !nameHit && rooms.length + parts.length > 0 ? q : "");
+  const count = parts.length + floor.rooms.length;
   return (
     <div>
       <TreeRow
@@ -821,11 +1098,12 @@ function FloorNode({ floor, q }: { floor: TreeFloor; q: string }) {
         icon={<Layers />}
         label={floor.name}
         depth={2}
-        expandable={rooms.length > 0}
+        expandable={rooms.length + parts.length > 0}
         open={open}
         onToggle={toggle}
-        sub={!open && floor.rooms.length ? String(floor.rooms.length) : null}
+        sub={!open && count ? String(count) : null}
       />
+      {open && parts.map((part) => <PartNode key={part.id} part={part} all={all} floors={floors} depth={3} />)}
       {open &&
         rooms.map((room) => (
           <TreeRow key={room.id} to={`/o/${orgId}/rooms/${room.id}`} icon={<DoorOpen />} label={room.number ? `${room.number} ${room.name}` : room.name} depth={3} expandable={false} />

@@ -1,0 +1,126 @@
+- generic [ref=f5e6]:
+  - complementary [ref=f5e7]:
+    - generic [ref=f5e8]:
+      - button "Test Plank" [ref=f5e12]:
+        - generic [ref=f5e19]:
+          - generic [ref=f5e20]: Test
+          - generic [ref=f5e21]: Plank
+      - button "Søk … ⌘K" [ref=f5e26]:
+        - generic [ref=f5e30]: Søk …
+        - generic [ref=f5e31]: ⌘K
+      - navigation [ref=f5e32]:
+        - link "Oversikt" [ref=f5e33] [cursor=pointer]:
+          - /url: /o/org_localtest
+        - link "Kart" [ref=f5e39] [cursor=pointer]:
+          - /url: /o/org_localtest/kart
+        - link "Oppgaver" [ref=f5e44] [cursor=pointer]:
+          - /url: /o/org_localtest/tasks
+        - link "Dokumenter" [ref=f5e50] [cursor=pointer]:
+          - /url: /o/org_localtest/documents
+        - link "Komponenter" [ref=f5e56] [cursor=pointer]:
+          - /url: /o/org_localtest/components
+        - link "Sider" [ref=f5e61] [cursor=pointer]:
+          - /url: /o/org_localtest/artifacts
+        - generic [ref=f5e69]:
+          - generic [ref=f5e70]: Mine sider
+          - generic [ref=f5e71]:
+            - link "Eiendomspuls – tilstand, oppgaver og dokumentasjon" [ref=f5e72] [cursor=pointer]:
+              - /url: /o/org_localtest/artifacts/art_0mv17y53dob3xyaplek
+            - link "Leverandører" [ref=f5e80] [cursor=pointer]:
+              - /url: /o/org_localtest/artifacts/art_0mw4yuvtcloa0ijjfte
+      - generic [ref=f5e88]:
+        - generic [ref=f5e89]: Portefølje
+        - button "Legg til" [ref=f5e93]
+      - generic [ref=f5e95]:
+        - generic [ref=f5e96]:
+          - generic [ref=f5e97]:
+            - button "Skjul" [ref=f5e98]
+            - link "Elvebakken borettslag (demo)" [ref=f5e101] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y526q8hzz4oabu
+          - generic [ref=f5e108]:
+            - button "Vis" [ref=f5e109]
+            - link "Blokk 1" [ref=f5e112] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y5266xh2e21l0p
+        - generic [ref=f5e119]:
+          - generic [ref=f5e120]:
+            - button "Skjul" [ref=f5e121]
+            - link "Sagbruket kontorpark (demo)" [ref=f5e124] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y525si45dvzten
+          - generic [ref=f5e131]:
+            - button "Vis" [ref=f5e132]
+            - link "Hovedbygg" [ref=f5e135] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525l7h3i1tkhe
+          - generic [ref=f5e143]:
+            - button "Vis" [ref=f5e144]
+            - link "Lagerhall" [ref=f5e147] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525xfez0xmsi5
+      - button "AI-bruk 0 %" [ref=f5e156]:
+        - generic [ref=f5e157]: AI-bruk
+        - generic [ref=f5e158]: 0 %
+      - button "H Henrik" [ref=f5e162]:
+        - generic [ref=f5e163]: H
+        - generic [ref=f5e164]: Henrik
+  - main [ref=f5e165]:
+    - generic [ref=f5e166]:
+      - generic [ref=f5e168]:
+        - generic [ref=f5e169]:
+          - generic [ref=f5e170]: 3 komponenter har service på overtid
+          - generic [ref=f5e171]: Se hva som bør gjøres først.
+        - link "Se service" [ref=f5e172] [cursor=pointer]:
+          - /url: /o/org_localtest/components?forfalt=1
+      - generic [ref=f5e461]:
+        - generic [ref=f5e468]:
+          - heading "Kart" [level=1] [ref=f5e469]
+          - generic [ref=f5e470]: 2 boenheter · 0 på kartet
+        - generic [ref=f5e471]:
+          - generic [ref=f5e472]:
+            - generic:
+              - generic [ref=f5e473]:
+                - button "Zoom in" [ref=f5e474] [cursor=pointer]: +
+                - button "Zoom out" [ref=f5e475] [cursor=pointer]: −
+              - generic [ref=f5e476]:
+                - link "Leaflet" [ref=f5e477] [cursor=pointer]:
+                  - /url: https://leafletjs.com
+                - text: "| ©"
+                - link "Kartverket" [ref=f5e482] [cursor=pointer]:
+                  - /url: https://www.kartverket.no/
+          - generic [ref=f5e483]:
+            - list [ref=f5e484]:
+              - listitem [ref=f5e485]:
+                - generic [ref=f5e486]:
+                  - button "Elvebakken borettslag (demo) Elvebakken 10, 1960 Løken Fant ikke adressen i matrikkelen" [ref=f5e487]:
+                    - generic [ref=f5e488]: Elvebakken borettslag (demo)
+                    - generic [ref=f5e489]: Elvebakken 10, 1960 Løken
+                    - generic [ref=f5e490]: Fant ikke adressen i matrikkelen
+                  - link "Åpne" [ref=f5e491] [cursor=pointer]:
+                    - /url: /o/org_localtest/properties/prp_0mv17y526q8hzz4oabu
+              - listitem [ref=f5e492]:
+                - generic [ref=f5e493]:
+                  - button "Sagbruket kontorpark (demo) Sagbruksveien 4, 0473 Oslo Fant ikke adressen i matrikkelen" [ref=f5e494]:
+                    - generic [ref=f5e495]: Sagbruket kontorpark (demo)
+                    - generic [ref=f5e496]: Sagbruksveien 4, 0473 Oslo
+                    - generic [ref=f5e497]: Fant ikke adressen i matrikkelen
+                  - link "Åpne" [ref=f5e498] [cursor=pointer]:
+                    - /url: /o/org_localtest/properties/prp_0mv17y525si45dvzten
+            - generic [ref=f5e499]: Adresser fra Kartverket
+  - complementary [ref=f5e409]:
+    - generic [ref=f5e410]:
+      - button "Hjelp" [ref=f5e413]:
+        - generic "Gnisten" [ref=f5e414]
+      - button "Historikk" [ref=f5e425]
+      - button "Ny samtale" [ref=f5e430]
+      - button "Lukk panel (⌘J)" [ref=f5e432]
+    - generic [ref=f5e437]:
+      - generic [ref=f5e438]:
+        - generic "Gnisten" [ref=f5e439]
+        - generic [ref=f5e447]: Hjelp
+        - generic [ref=f5e448]: Forklarer hvordan Plank brukes, og holder hjelpesenteret oppdatert med skjermbilder.
+      - generic [ref=f5e449]:
+        - button "Hvordan laster jeg opp FDV-dokumentasjon?" [ref=f5e450]
+        - button "Hvordan registrerer jeg et avvik?" [ref=f5e451]
+        - button "Hvor ser jeg service som forfaller?" [ref=f5e452]
+    - generic [ref=f5e454]:
+      - textbox "Spør Hjelp …" [ref=f5e455]
+      - generic [ref=f5e456]:
+        - generic [ref=f5e457]: Enter sender · Shift+Enter ny linje
+        - button "Send" [disabled] [ref=f5e458]

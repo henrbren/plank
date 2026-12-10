@@ -1,16 +1,32 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
-import { ArrowLeftRight, Building2, CalendarClock, Check, CircleAlert, CircleCheck, CirclePause, CreditCard, Gauge, Receipt, RotateCcw, Sparkles, Wallet } from "lucide-react";
-import { CREDIT_PACKS, PLAN_IDS, PLANS, type BillingInfo, type Plan, type PlanId, type UsageDay } from "@shared/types";
-import { useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
+import { ArrowLeftRight, Building2, CalendarClock, CalendarRange, Check, CircleAlert, CircleCheck, CirclePause, CreditCard, FileText, Gauge, Receipt, RotateCcw, Sparkles, Wallet } from "lucide-react";
+import {
+  CREDIT_PACKS,
+  PLAN_IDS,
+  PLANS,
+  YEAR_SAVING_PCT,
+  yearMonthlyNok,
+  yearSavingNok,
+  type BillingInfo,
+  type BillingInterval,
+  type Plan,
+  type PlanId,
+  type UsageDay,
+} from "@shared/types";
+import { useMe, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { formatDate, formatOre } from "@/lib/format";
-import { Badge, Button, Card, cn, ErrorState, Input, Loading, PageHeader, useConfirm, useToast, type Tone } from "@/components/ui";
+import { Badge, Button, Card, cn, ErrorState, Field, Input, Loading, Modal, PageHeader, useConfirm, useToast, type Tone } from "@/components/ui";
 
 const kr = (n: number) => `${n.toLocaleString("nb-NO")} kr`;
 const dayMonth = new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "long", timeZone: "Europe/Oslo" });
 const monthName = new Intl.DateTimeFormat("nb-NO", { month: "long", timeZone: "Europe/Oslo" });
 const weekdayDate = new Intl.DateTimeFormat("nb-NO", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
 const osloToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Oslo" }).format(new Date());
+
+function priceText(plan: Plan, interval: BillingInterval): string {
+  return interval === "year" ? `${kr(plan.yearNok)} i året (${kr(yearMonthlyNok(plan))}/mnd)` : `${kr(plan.priceNok)}/mnd`;
+}
 
 function statusOf(b: BillingInfo): { label: string; tone: Tone } {
   if (b.managed) return { label: "Inkludert", tone: "info" };
@@ -42,6 +58,8 @@ export function SubscriptionPage() {
   const { confirm, dialog } = useConfirm();
   const [params] = useSearchParams();
   const [busy, setBusy] = useState<string | null>(null);
+  const [pickedInterval, setPickedInterval] = useState<BillingInterval | null>(null);
+  const [invoicePlan, setInvoicePlan] = useState<PlanId | null>(null);
   const returned = params.get("abonnement") === "ok";
 
   // Stripe sender webhooken litt etter at kunden er tilbake. Spør igjen noen ganger til abonnementet vises.
@@ -61,10 +79,17 @@ export function SubscriptionPage() {
   const plan = PLANS[b.plan];
   const subscribed = !b.managed && (b.status === "active" || b.status === "past_due");
   const trial = !subscribed && !b.managed;
+  const free = b.free;
+  const aiUsedUp = Boolean(free && free.ai_used_ore >= free.ai_limit_ore);
   const status = statusOf(b);
   const daysLeft = Math.max(1, Math.ceil((b.resets_at - Date.now()) / 86_400_000));
   const month = monthName.format(new Date(b.resets_at - 86_400_000));
   const nextMonth = dayMonth.format(new Date(b.resets_at));
+  const yearly = b.yearly_available.length > 0;
+  // Årlig vises først for nye kunder, så besparelsen er det første de ser
+  const interval: BillingInterval = pickedInterval ?? (subscribed ? b.interval : yearly ? "year" : "month");
+  const available = (id: PlanId, i: BillingInterval) => (i === "year" ? b.yearly_available : b.plans_available).includes(id);
+  const payment = b.invoiced ? "på neste faktura" : "fra kortet som er registrert";
 
   const redirect = async (key: string, path: string, body?: unknown) => {
     setBusy(key);
@@ -77,16 +102,32 @@ export function SubscriptionPage() {
     }
   };
 
-  const changePlan = async (to: PlanId) => {
+  const changePlan = async (to: PlanId, toInterval: BillingInterval) => {
     const next = PLANS[to];
-    const upgrade = PLAN_IDS.indexOf(to) > PLAN_IDS.indexOf(b.plan);
+    const samePlan = to === b.plan;
+    const upgrade = PLAN_IDS.indexOf(to) > PLAN_IDS.indexOf(b.plan) || (samePlan && toInterval === "year");
+    const how = toInterval === "year" ? "årlig" : "månedlig";
     const ok = await confirm({
-      title: upgrade ? `Oppgrader til ${next.name}?` : `Bytt til ${next.name}?`,
-      confirm: upgrade ? "Oppgrader" : `Bytt til ${next.name}`,
-      message: upgrade ? (
+      title: samePlan ? `Bytt til ${how} betaling?` : upgrade ? `Oppgrader til ${next.name}?` : `Bytt til ${next.name}?`,
+      confirm: samePlan ? `Betal ${how}` : upgrade ? "Oppgrader" : `Bytt til ${next.name}`,
+      message: samePlan ? (
+        toInterval === "year" ? (
+          <>
+            <p>
+              {next.name} koster {kr(next.yearNok)} i året inkl. mva., {kr(yearSavingNok(next))} mindre enn tolv måneder. Året betales nå, minus det som er igjen av
+              inneværende periode, {payment}.
+            </p>
+            <p className="mt-2">AI-bruken som er inkludert, fornyes fortsatt hver måned.</p>
+          </>
+        ) : (
+          <p>
+            {next.name} koster da {kr(next.priceNok)}/mnd inkl. mva. Det som er igjen av året dere har betalt for, kommer til gode på de neste fakturaene.
+          </p>
+        )
+      ) : upgrade ? (
         <>
           <p>
-            {next.name} koster {kr(next.priceNok)}/mnd inkl. mva. Mellomlegget for resten av betalingsperioden trekkes nå, fra kortet som er registrert.
+            {next.name} koster {priceText(next, toInterval)} inkl. mva. Mellomlegget for resten av betalingsperioden trekkes nå, {payment}.
           </p>
           <p className="mt-2">
             {kr(next.includedAiNok)} AI-bruk og inntil {next.buildings} bygg gjelder med en gang, også for {month}.
@@ -95,7 +136,7 @@ export function SubscriptionPage() {
       ) : (
         <>
           <p>
-            {next.name} koster {kr(next.priceNok)}/mnd inkl. mva. Det dere har betalt for resten av perioden, kommer til gode på neste faktura.
+            {next.name} koster {priceText(next, toInterval)} inkl. mva. Det dere har betalt for resten av perioden, kommer til gode på neste faktura.
           </p>
           <p className="mt-2">
             AI-bruken som er inkludert i {plan.name}, gjelder ut {month}. Fra {nextMonth} følger {kr(next.includedAiNok)} med hver måned.
@@ -111,9 +152,9 @@ export function SubscriptionPage() {
     if (!ok) return;
     setBusy(`plan:${to}`);
     try {
-      const res = await call<{ ok: boolean; payUrl: string | null }>("/billing/plan", { method: "POST", body: { plan: to } });
+      const res = await call<{ ok: boolean; payUrl: string | null }>("/billing/plan", { method: "POST", body: { plan: to, interval: toInterval } });
       if (res.ok) {
-        toast(`Dere er nå på ${next.name}`, "ok");
+        toast(samePlan ? `Dere betaler nå ${how}` : `Dere er nå på ${next.name}`, "ok");
       } else if (res.payUrl) {
         window.location.href = res.payUrl;
         return;
@@ -128,7 +169,7 @@ export function SubscriptionPage() {
 
   const planAction = (p: Plan): ReactNode => {
     if (b.managed) return null;
-    if (subscribed && p.id === b.plan) {
+    if (subscribed && p.id === b.plan && interval === b.interval) {
       return (
         <Button disabled className="w-full" icon={<Check className="size-4" />}>
           Nåværende plan
@@ -136,31 +177,44 @@ export function SubscriptionPage() {
       );
     }
     if (!isAdmin) return null;
-    if (!b.stripe_ready || !b.plans_available.includes(p.id)) {
+    if (!b.stripe_ready || !available(p.id, interval)) {
       return (
         <Button disabled className="w-full">
-          Ikke tilgjengelig ennå
+          {available(p.id, "month") ? "Bare månedlig" : "Ikke tilgjengelig ennå"}
         </Button>
       );
     }
     if (subscribed) {
-      const upgrade = PLAN_IDS.indexOf(p.id) > PLAN_IDS.indexOf(b.plan);
+      const samePlan = p.id === b.plan;
+      const upgrade = PLAN_IDS.indexOf(p.id) > PLAN_IDS.indexOf(b.plan) || (samePlan && interval === "year");
       return (
         <Button
           className="w-full"
           variant={upgrade ? "accent" : "secondary"}
           disabled={b.status === "past_due"}
           loading={busy === `plan:${p.id}`}
-          onClick={() => void changePlan(p.id)}
+          onClick={() => void changePlan(p.id, interval)}
         >
-          {upgrade ? `Oppgrader til ${p.name}` : `Bytt til ${p.name}`}
+          {samePlan ? (interval === "year" ? "Bytt til årlig betaling" : "Bytt til månedlig betaling") : upgrade ? `Oppgrader til ${p.name}` : `Bytt til ${p.name}`}
         </Button>
       );
     }
     return (
-      <Button className="w-full" variant={p.id === "pro" ? "accent" : "primary"} loading={busy === `start:${p.id}`} onClick={() => void redirect(`start:${p.id}`, "/billing/checkout", { plan: p.id })}>
-        Start med {p.name}
-      </Button>
+      <div className="flex flex-col gap-2">
+        <Button
+          className="w-full"
+          variant={p.id === "pro" ? "accent" : "primary"}
+          loading={busy === `start:${p.id}`}
+          onClick={() => void redirect(`start:${p.id}`, "/billing/checkout", { plan: p.id, interval })}
+        >
+          Start med {p.name}
+        </Button>
+        {b.invoice_allowed && (
+          <Button className="w-full" variant="ghost" size="sm" icon={<FileText className="size-4" />} onClick={() => setInvoicePlan(p.id)}>
+            Betal med faktura
+          </Button>
+        )}
+      </div>
     );
   };
 
@@ -180,6 +234,27 @@ export function SubscriptionPage() {
         {params.get("kreditter") === "ok" && (
           <Banner tone="ok" icon={<CircleCheck className="size-4.5" />} title="Kredittene er kjøpt">
             De vises her så snart betalingen er bekreftet.
+          </Banner>
+        )}
+        {free && (aiUsedUp || free.documents_waiting > 0) && (
+          <Banner
+            tone="warn"
+            icon={<CirclePause className="size-4.5" />}
+            title={
+              free.documents_waiting > 0
+                ? `${free.documents_waiting} ${free.documents_waiting === 1 ? "dokument venter" : "dokumenter venter"} på abonnement`
+                : "Den gratis AI-bruken er brukt opp"
+            }
+            action={
+              <Button size="sm" variant="primary" onClick={() => scrollTo("planer")}>
+                Velg plan
+              </Button>
+            }
+          >
+            {free.documents_waiting > 0
+              ? `Filene er lagret. Uten abonnement leser AI ${free.documents_limit} dokumenter, og resten leses når abonnementet er startet.`
+              : "Agentene og chatten starter igjen når abonnementet er startet."}
+            {free.documents_waiting > 0 && aiUsedUp && " Agentene står også på pause til da."}
           </Banner>
         )}
         {u.paused && (
@@ -203,17 +278,18 @@ export function SubscriptionPage() {
           <Banner
             tone="warn"
             icon={<CircleAlert className="size-4.5" />}
-            title="Siste betaling gikk ikke gjennom"
+            title={b.invoiced ? "Fakturaen er ikke betalt" : "Siste betaling gikk ikke gjennom"}
             action={
               isAdmin &&
               b.portal && (
                 <Button size="sm" loading={busy === "portal"} onClick={() => void redirect("portal", "/billing/portal")}>
-                  Oppdater kort
+                  {b.invoiced ? "Se fakturaen" : "Oppdater kort"}
                 </Button>
               )
             }
           >
-            Oppdater betalingskortet for å beholde abonnementet. Planen kan byttes når betalingen er i orden.
+            {b.invoiced ? "Fristen har gått ut. Betal fakturaen for å beholde abonnementet." : "Oppdater betalingskortet for å beholde abonnementet."} Planen kan byttes når
+            betalingen er i orden.
           </Banner>
         )}
 
@@ -230,7 +306,11 @@ export function SubscriptionPage() {
               <p className="mt-3 max-w-xl text-[14px] leading-relaxed text-ink-2">
                 {subscribed ? (
                   <>
-                    <span className="font-medium text-ink">{kr(plan.priceNok)}/mnd</span> med {kr(plan.includedAiNok)} AI-bruk inkludert hver måned og plass til {plan.buildings} bygg.
+                    <span className="font-medium text-ink">
+                      {b.interval === "year" ? `${kr(plan.yearNok)} i året` : `${kr(plan.priceNok)}/mnd`}
+                      {b.invoiced ? " med faktura" : ""}
+                    </span>{" "}
+                    med {kr(plan.includedAiNok)} AI-bruk inkludert hver måned og plass til {plan.buildings} bygg.
                   </>
                 ) : b.managed ? (
                   "Abonnementet på denne kontoen er inkludert, og AI-bruken faktureres ikke."
@@ -239,6 +319,17 @@ export function SubscriptionPage() {
                 )}
               </p>
               {b.note && <p className="mt-2 text-[13px] text-muted">{b.note}</p>}
+              {isAdmin && subscribed && b.interval === "month" && b.status === "active" && b.yearly_available.includes(b.plan) && (
+                <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-ok/25 bg-ok-soft px-3.5 py-2.5">
+                  <CalendarRange className="size-4 shrink-0 text-ok" />
+                  <span className="text-[13.5px] text-ink-2">
+                    Betal årlig og spar <b className="text-ink">{kr(yearSavingNok(plan))}</b> i året på {plan.name}.
+                  </span>
+                  <Button size="sm" loading={busy === `plan:${b.plan}`} onClick={() => void changePlan(b.plan, "year")}>
+                    Bytt til årlig
+                  </Button>
+                </div>
+              )}
             </div>
             {isAdmin && (
               <div className="flex flex-wrap gap-2">
@@ -300,12 +391,36 @@ export function SubscriptionPage() {
             )}
             {subscribed && <ExtraMeter extra={u.extraOre} limit={u.limitOre} paused={u.paused} />}
             {b.managed && <Meter label="AI-bruk" value={<span className="font-medium text-ink">{formatOre(u.billedOre)}</span>} hint="Faktureres ikke på denne kontoen." />}
-            {trial && (
-              <Meter
-                label="Prøvebruk"
-                value={<span className="font-medium text-ink">{formatOre(u.trialOre)}</span>}
-                hint={`Faktureres ikke. Når abonnementet er startet, følger ${kr(PLANS.basis.includedAiNok)} med hver måned på Basis, ${kr(PLANS.standard.includedAiNok)} på Standard og ${kr(PLANS.pro.includedAiNok)} på Pro.`}
-              />
+            {trial && free && (
+              <>
+                <Meter
+                  label="Gratis AI-bruk for agentene"
+                  value={<Amount used={Math.min(free.ai_used_ore, free.ai_limit_ore)} total={free.ai_limit_ore} />}
+                  pct={(free.ai_used_ore / free.ai_limit_ore) * 100}
+                  fill={aiUsedUp ? "bg-bad" : "bg-accent"}
+                  hint={
+                    aiUsedUp
+                      ? "Brukt opp. Agentene og chatten starter igjen når abonnementet er startet."
+                      : `Gjelder til abonnementet er startet, ikke per måned. Da følger ${kr(PLANS.basis.includedAiNok)} med hver måned på Basis, ${kr(PLANS.standard.includedAiNok)} på Standard og ${kr(PLANS.pro.includedAiNok)} på Pro.`
+                  }
+                />
+                <Meter
+                  label="Dokumenter lest av AI"
+                  value={
+                    <>
+                      <span className="font-medium text-ink">{free.documents_read}</span>
+                      <span className="text-muted"> / {free.documents_limit}</span>
+                    </>
+                  }
+                  pct={(free.documents_read / free.documents_limit) * 100}
+                  fill={free.documents_waiting > 0 ? "bg-warn" : "bg-accent"}
+                  hint={
+                    free.documents_waiting > 0
+                      ? `${free.documents_waiting} til er lagret og venter. AI leser dem når abonnementet er startet.`
+                      : `Uten abonnement leser AI ${free.documents_limit} dokumenter. Resten lagres og leses når abonnementet er startet.`
+                  }
+                />
+              </>
             )}
           </div>
           {subscribed && (
@@ -324,13 +439,24 @@ export function SubscriptionPage() {
 
         {!b.managed && (
           <section id="planer" className="scroll-mt-6">
-            <SectionTitle title="Planer" subtitle="Bytt når som helst. Oppgraderinger gjelder med en gang." />
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <SectionTitle title="Planer" subtitle="Bytt når som helst. Oppgraderinger gjelder med en gang." />
+              {yearly && <IntervalToggle value={interval} onChange={setPickedInterval} />}
+            </div>
             <div className="mt-4 grid gap-4 @2xl:grid-cols-3">
               {PLAN_IDS.map((id) => (
-                <PlanCard key={id} plan={PLANS[id]} current={subscribed && id === b.plan} highlight={id === "pro"} action={planAction(PLANS[id])} />
+                <PlanCard
+                  key={id}
+                  plan={PLANS[id]}
+                  interval={interval}
+                  current={subscribed && id === b.plan}
+                  highlight={id === "pro"}
+                  action={planAction(PLANS[id])}
+                />
               ))}
             </div>
             <p className="mt-3 text-[13px] text-muted">
+              {interval === "year" && "Med årlig betaling betales året på forskudd, og AI-bruken som er inkludert, fornyes hver måned. "}
               {isAdmin ? `Trenger dere mer enn ${PLANS.pro.buildings} bygg? Ta kontakt, så setter vi opp en avtale.` : "En administrator kan starte eller bytte plan."}
             </p>
           </section>
@@ -377,12 +503,111 @@ export function SubscriptionPage() {
               <HowItem icon={<ArrowLeftRight className="size-4" />} title="Bytt plan når dere vil">
                 Ved oppgradering trekkes mellomlegget med en gang. Ved nedgradering kommer resten til gode, og inkludert bruk gjelder ut måneden.
               </HowItem>
+              {yearly && (
+                <HowItem icon={<CalendarRange className="size-4" />} title={`Spar ${YEAR_SAVING_PCT} % med årlig betaling`}>
+                  Året betales på forskudd. Inkludert AI-bruk fornyes fortsatt hver måned, og dere kan bytte plan underveis.
+                </HowItem>
+              )}
             </div>
           </Card>
         )}
       </div>
       {dialog}
+      {invoicePlan && (
+        <InvoiceModal
+          plan={PLANS[invoicePlan]}
+          interval={available(invoicePlan, interval) ? interval : "month"}
+          onClose={() => setInvoicePlan(null)}
+          onDone={() => {
+            setInvoicePlan(null);
+            void refetch();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function IntervalToggle({ value, onChange }: { value: BillingInterval; onChange: (v: BillingInterval) => void }) {
+  const option = (v: BillingInterval, label: ReactNode) => (
+    <button
+      type="button"
+      onClick={() => onChange(v)}
+      className={cn(
+        "flex h-8 items-center gap-2 rounded-md px-3 text-[13px] font-medium transition-colors",
+        value === v ? "bg-panel text-ink shadow-sm" : "text-muted hover:text-ink",
+      )}
+      aria-pressed={value === v}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className="inline-flex rounded-lg border border-line bg-panel-2 p-0.5">
+      {option("month", "Månedlig")}
+      {option(
+        "year",
+        <>
+          Årlig
+          <span className="rounded bg-ok-soft px-1.5 py-px text-[11.5px] font-semibold text-ok">−{YEAR_SAVING_PCT} %</span>
+        </>,
+      )}
+    </div>
+  );
+}
+
+/** Kommuner og offentlige virksomheter: abonnementet starter med en gang, og fakturaen kommer på e-post med 30 dagers frist */
+function InvoiceModal({ plan, interval, onClose, onDone }: { plan: Plan; interval: BillingInterval; onClose: () => void; onDone: () => void }) {
+  const me = useMe();
+  const call = useOrgApi();
+  const toast = useToast();
+  const [email, setEmail] = useState(me.data?.user.email ?? "");
+  const [reference, setReference] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await call("/billing/invoice", { method: "POST", body: { plan: plan.id, interval, email, reference } }, false);
+      toast(`${plan.name} er i gang. Fakturaen sendes til ${email}.`, "ok");
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Kunne ikke starte abonnementet");
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`${plan.name} med faktura`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Avbryt
+          </Button>
+          <Button variant="primary" loading={busy} disabled={!email.includes("@") || reference.trim().length < 2} onClick={() => void submit()}>
+            Start abonnementet
+          </Button>
+        </>
+      }
+    >
+      <p className="text-[13.5px] leading-relaxed text-ink-2">
+        {interval === "year" ? `${kr(plan.yearNok)} for ett år` : `${kr(plan.priceNok)} per måned`} inkl. mva. Abonnementet starter med en gang, og fakturaen kommer på e-post med 30
+        dagers betalingsfrist.
+      </p>
+      <div className="mt-4 flex flex-col gap-3">
+        <Field label="E-post for fakturaen" hint="Fakturamottak eller den som attesterer">
+          <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="faktura@kommune.no" autoFocus />
+        </Field>
+        <Field label="Deres referanse" hint="Bestillernummer, ressursnummer eller navn. Står på fakturaen." error={error}>
+          <Input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="F.eks. 4512 eller Kari Nordmann" />
+        </Field>
+      </div>
+    </Modal>
   );
 }
 
@@ -694,7 +919,8 @@ function DailyChart({ days }: { days: UsageDay[] | undefined }) {
   );
 }
 
-function PlanCard({ plan, current, highlight, action }: { plan: Plan; current: boolean; highlight: boolean; action: ReactNode }) {
+function PlanCard({ plan, interval, current, highlight, action }: { plan: Plan; interval: BillingInterval; current: boolean; highlight: boolean; action: ReactNode }) {
+  const year = interval === "year";
   const ratio = Math.round(plan.includedAiNok / PLANS.standard.includedAiNok);
   const features = [
     <>
@@ -724,11 +950,20 @@ function PlanCard({ plan, current, highlight, action }: { plan: Plan; current: b
         ) : null}
       </div>
       <p className="mt-1 text-[13.5px] text-muted">{plan.blurb}</p>
-      <div className="mt-5 flex items-baseline gap-1.5">
-        <span className="text-[36px] leading-none font-semibold tracking-[-0.03em] tabular-nums">{kr(plan.priceNok)}</span>
+      <div className="mt-5 flex items-baseline gap-1.5 whitespace-nowrap">
+        <span className="text-[36px] leading-none font-semibold tracking-[-0.03em] tabular-nums">{kr(year ? yearMonthlyNok(plan) : plan.priceNok)}</span>
         <span className="text-[13.5px] text-muted">/mnd</span>
       </div>
-      <div className="mt-1 text-[12.5px] text-muted">inkl. mva</div>
+      {year ? (
+        <div className="mt-1.5 text-[12.5px] text-muted">
+          <div>
+            <s className="decoration-1">{kr(plan.priceNok)}</s> · {kr(plan.yearNok)} i året
+          </div>
+          <div className="mt-0.5 font-medium text-ok">Spar {kr(yearSavingNok(plan))} i året</div>
+        </div>
+      ) : (
+        <div className="mt-1 text-[12.5px] text-muted">inkl. mva</div>
+      )}
       <ul className="mt-5 space-y-2.5 text-[13.5px] text-ink-2">
         {features.map((f, i) => (
           <li key={i} className="flex gap-2.5">

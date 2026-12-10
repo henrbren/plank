@@ -13,19 +13,29 @@ import { renderEmailMarkdown, type AgentRow } from "./tools";
 export async function runDueAgents(env: Env): Promise<void> {
   if (!env.ANTHROPIC_API_KEY) return;
   const t = now();
+  // En kjøring som døde midt i, blir ikke stående som «pågår».
+  await env.DB.prepare(`UPDATE agent_runs SET status = 'error', error = ?, finished_at = ? WHERE status = 'running' AND started_at < ?`)
+    .bind("Kjøringen ble avbrutt", t, t - 20 * 60 * 1000)
+    .run()
+    .catch((err) => console.error("Klarte ikke å rydde hengende kjøring", err));
   const due = await all<AgentRow & { schedule: string; next_run_at: number }>(
     env.DB,
-    `SELECT * FROM agents WHERE archived = 0 AND schedule IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at LIMIT 3`,
+    `SELECT * FROM agents WHERE archived = 0 AND schedule IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
+       AND org_id NOT IN (SELECT id FROM orgs WHERE suspended_at IS NOT NULL) ORDER BY next_run_at LIMIT 3`,
     t,
   );
   for (const agent of due) {
-    // Optimistisk lås: bare én kjøring vinner
-    const claim = await env.DB.prepare(`UPDATE agents SET next_run_at = ?, last_run_at = ? WHERE id = ? AND next_run_at = ?`)
-      .bind(nextRunAt(agent.schedule, t), t, agent.id, agent.next_run_at)
-      .run();
-    if (!claim.meta.changes) continue;
-    if (await aiPause(env, agent.org_id)) continue;
-    await runScheduledAgent(env, agent, "schedule");
+    try {
+      // Optimistisk lås: bare én kjøring vinner
+      const claim = await env.DB.prepare(`UPDATE agents SET next_run_at = ?, last_run_at = ? WHERE id = ? AND next_run_at = ?`)
+        .bind(nextRunAt(agent.schedule, t), t, agent.id, agent.next_run_at)
+        .run();
+      if (!claim.meta.changes) continue;
+      if (await aiPause(env, agent.org_id)) continue;
+      await runScheduledAgent(env, agent, "schedule");
+    } catch (err) {
+      console.error("Planlagt kjøring feilet", agent.id, err);
+    }
   }
 }
 

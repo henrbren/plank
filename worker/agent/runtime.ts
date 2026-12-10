@@ -1,6 +1,7 @@
 import type { Env, SessionUser } from "../env";
 import { addUsage, streamClaude, textOf, type Block, type ClaudeMessage, type ClaudeResponse, type ClaudeUsage } from "../lib/anthropic";
-import { recordUsage } from "../lib/usage";
+import { fitHistory, isContextTooLong, smallerHistory } from "./history";
+import { quoteUsage, recordUsage } from "../lib/usage";
 import { all, first } from "../lib/db";
 import { newId, now, parseJson, truncate } from "../lib/util";
 import type { ChatEvent, FocusContext, ToolGroup } from "../../shared/types";
@@ -21,6 +22,10 @@ export interface RunTurnOptions {
   text: string;
   context?: FocusContext | null;
   scheduled?: boolean;
+  /** Gratis bygg føres for seg, så det ikke trekker fra prøvebruken */
+  gift?: boolean;
+  /** Kostnadstak hos Anthropic i øre. Når det er nådd, svarer agenten med det den har. */
+  budgetOre?: number;
   emit: (e: ChatEvent) => void | Promise<void>;
   signal?: AbortSignal;
 }
@@ -133,7 +138,14 @@ async function focusDetail(env: Env, orgId: string, ctx: FocusContext | null | u
         ctx.id,
         orgId,
       );
-      if (d && sees(d)) return `Dokumentet${d.building_id ? ` hører til plank://building/${d.building_id}` : ""}${d.component_id ? ` og komponent plank://component/${d.component_id}` : ""}. Les det med read_document hvis spørsmålet gjelder innholdet.`;
+      if (d && sees(d)) {
+        const place = `${d.building_id ? ` hører til plank://building/${d.building_id}` : ""}${d.component_id ? ` og komponent plank://component/${d.component_id}` : ""}`;
+        const read =
+          d.status === "processing"
+            ? " Teksten er ikke ferdig indeksert. Kall read_document, så leses filen ferdig før du svarer. Ikke si at den fortsatt behandles før verktøyet har svart."
+            : " Les det med read_document hvis spørsmålet gjelder innholdet.";
+        return `Dokumentet${place}.${read} Brukeren har dokumentet åpent ved siden av svaret: når du viser til et bestemt sted i det, kall show_in_document med et ordrett utdrag, så blar visningen dit.`;
+      }
     }
     if (ctx.type === "artifact") {
       return `Hvis brukeren ber om endringer, gjelder det trolig denne siden: les den med get_artifact og lagre ny versjon med update_artifact.`;
@@ -176,7 +188,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
     });
     await env.DB.prepare(`UPDATE conversations SET system_prompt = ?, tool_groups = ? WHERE id = ?`).bind(system, JSON.stringify(groups), conversationId).run();
   }
-  const { tools, defs } = toolsFor(groups);
+  const { tools, defs } = toolsFor(groups, env);
   const heartbeat = () =>
     env.DB.prepare(`UPDATE conversations SET running_since = ? WHERE id = ? AND running_since IS NOT NULL`).bind(now(), conversationId).run().catch(() => undefined);
 
@@ -200,24 +212,17 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
 
   if (tools.length > 0) (tools[tools.length - 1] as { cache_control?: unknown }).cache_control = { type: "ephemeral" };
 
-  try {
-  for (let step = 0; step < MAX_STEPS; step++) {
-    if (opts.signal?.aborted) break;
-    await heartbeat();
-
-    // Cache-breakpoint på siste blokk i siste melding (gjør verktøyløkker billigere)
-    const reqMessages: ClaudeMessage[] = messages.map((m, idx) => {
-      if (idx !== messages.length - 1 || m.role !== "user" || typeof m.content === "string") return m;
-      const content = [...(m.content as Block[])];
+  const ask = async (history: ClaudeMessage[], allowTools: boolean): Promise<ClaudeResponse> => {
+    const prepared = history.map((m, idx) => {
+      if (idx !== history.length - 1 || m.role !== "user" || typeof m.content === "string") return m;
+      const content = [...m.content];
       const lastIdx = content.length - 1;
       const last = content[lastIdx];
       if (last && (last.type === "text" || last.type === "tool_result")) content[lastIdx] = { ...last, cache_control: { type: "ephemeral" } };
       return { ...m, content };
     });
-
     const messageId = newId("msg");
     await emit({ type: "message_start", message_id: messageId });
-
     let response: ClaudeResponse | null = null;
     for await (const ev of streamClaude(
       env,
@@ -225,8 +230,8 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
         model: conv?.model ?? agent.model,
         max_tokens: MAX_TOKENS,
         system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-        tools: tools.length ? tools : undefined,
-        messages: reqMessages,
+        tools: allowTools && tools.length ? tools : undefined,
+        messages: prepared,
         thinking: { type: "adaptive", display: "summarized" },
         output_config: { effort: (agent.effort as "low" | "medium" | "high") ?? "medium" },
         metadata: opts.user ? { user_id: opts.user.id } : undefined,
@@ -247,16 +252,31 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
       }
     }
     if (!response) throw new Error("Tomt svar fra modellen");
-
     usage = addUsage(usage, response.usage);
     lastInputTokens = (response.usage.input_tokens ?? 0) + (response.usage.cache_read_input_tokens ?? 0) + (response.usage.cache_creation_input_tokens ?? 0);
-    // Lagre assistentsvaret uendret (inkl. thinking-blokker med signatur)
-    const content = response.content;
-    await saveMessage(env, orgId, conversationId, "assistant", content, { usage: response.usage });
-    messages.push({ role: "assistant", content });
-    const text = textOf(content);
+    await saveMessage(env, orgId, conversationId, "assistant", response.content, { usage: response.usage });
+    messages.push({ role: "assistant", content: response.content });
+    const text = textOf(response.content);
     if (text) finalText = text;
     await emit({ type: "message_done", message_id: messageId });
+    return response;
+  };
+
+  const askFitted = async (allowTools: boolean): Promise<ClaudeResponse> => {
+    try {
+      return await ask(fitHistory(messages), allowTools);
+    } catch (err) {
+      if (!isContextTooLong(err)) throw err;
+      return await ask(smallerHistory(messages), allowTools);
+    }
+  };
+
+  try {
+  for (let step = 0; step < MAX_STEPS; step++) {
+    if (opts.signal?.aborted) break;
+    if (opts.budgetOre != null && quoteUsage(conv?.model ?? agent.model, usage).costOre >= opts.budgetOre) break;
+    await heartbeat();
+    const response = await askFitted(true);
 
     if (response.stop_reason === "pause_turn") continue;
     if (response.stop_reason !== "tool_use") {
@@ -267,7 +287,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
 
     // Kjør verktøy
     const results: Block[] = [];
-    for (const block of content.filter((b) => b.type === "tool_use")) {
+    for (const block of response.content.filter((b) => b.type === "tool_use")) {
       toolCalls++;
       const name = String(block.name);
       // Boligmappa i en løkke fyller CPU- og minnegrensen, og samtalen dør med Feil 503. Ett kall starter resten i bakgrunnen.
@@ -282,11 +302,34 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
       }
       if (name === "boligmappa_synk" || name === "boligmappa_import") boligmappaStarted.add(name);
       const outcome = await executeTool(toolCtx, defs, name, block.input);
-      results.push({ type: "tool_result", tool_use_id: String(block.id), content: outcome.content, ...(outcome.isError ? { is_error: true } : {}) });
-      await emit({ type: "tool_result", id: String(block.id), name, ok: !outcome.isError, summary: outcome.summary, link: outcome.link });
+      const content = outcome.content?.trim() ? outcome.content : "Ingen data.";
+      results.push({ type: "tool_result", tool_use_id: String(block.id), content, ...(outcome.isError ? { is_error: true } : {}) });
+      await emit({ type: "tool_result", id: String(block.id), name, ok: !outcome.isError, summary: outcome.summary, link: outcome.link, navigate: outcome.navigate, point: outcome.point });
     }
+    if (results.length === 0) break;
     await saveMessage(env, orgId, conversationId, "user", results);
     messages.push({ role: "user", content: results });
+  }
+
+  // Stegrensen kan stoppe rett etter et verktøy. Da skal brukeren få et svar, ikke stillhet.
+  if (!opts.signal?.aborted && messages.at(-1)?.role === "user") {
+    await heartbeat();
+    const response = await askFitted(false);
+    if (response.stop_reason === "tool_use") {
+      const pending = response.content
+        .filter((b) => b.type === "tool_use")
+        .map((b) => ({ type: "tool_result" as const, tool_use_id: String(b.id), content: "Stoppet. Svar ut fra det du allerede har.", is_error: true }));
+      if (pending.length) {
+        await saveMessage(env, orgId, conversationId, "user", pending);
+        messages.push({ role: "user", content: pending });
+      }
+    }
+    if (!textOf(response.content)) {
+      const note = "Jeg stopper her. Spør gjerne om det som gjenstår.";
+      finalText = note;
+      await emit({ type: "text", text: note });
+      await saveMessage(env, orgId, conversationId, "assistant", [{ type: "text", text: note }]);
+    }
   }
 
   // Veldig lange samtaler blir dyre og nærmer seg kontekstgrensen
@@ -296,7 +339,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
 
   await env.DB.prepare(`UPDATE conversations SET updated_at = ? WHERE id = ?`).bind(now(), conversationId).run();
   } finally {
-    await recordUsage(env, { orgId, model: conv?.model ?? agent.model, usage, source: opts.scheduled ? "schedule" : "chat" });
+    await recordUsage(env, { orgId, model: conv?.model ?? agent.model, usage, source: opts.gift ? "gift" : opts.scheduled ? "schedule" : "chat" });
   }
   return { finalText, usage, toolCalls };
 }

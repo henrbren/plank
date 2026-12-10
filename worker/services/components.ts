@@ -10,6 +10,7 @@ import { resolveWritableLocation } from "./portfolio";
 
 export const componentSchema = z.object({
   building_id: optId(),
+  part_id: optId(),
   floor_id: optId(),
   room_id: optId(),
   name: reqStr(),
@@ -33,6 +34,7 @@ export const componentSchema = z.object({
 });
 export const COMPONENT_FIELDS = [
   "building_id",
+  "part_id",
   "floor_id",
   "room_id",
   "name",
@@ -57,6 +59,7 @@ export const COMPONENT_FIELDS = [
 export interface ComponentFilter {
   property_id?: string | null;
   building_id?: string | null;
+  part_id?: string | null;
   floor_id?: string | null;
   room_id?: string | null;
   ns3451?: string | null;
@@ -76,6 +79,7 @@ export async function listComponents(env: Env, orgId: string, f: ComponentFilter
   const params: unknown[] = [orgId];
   if (f.property_id) where.push("b.property_id = ?"), params.push(f.property_id);
   if (f.building_id) where.push("c.building_id = ?"), params.push(f.building_id);
+  if (f.part_id) where.push("c.part_id = ?"), params.push(f.part_id);
   if (f.floor_id) where.push("c.floor_id = ?"), params.push(f.floor_id);
   if (f.room_id) where.push("c.room_id = ?"), params.push(f.room_id);
   if (f.ns3451) where.push("c.ns3451 LIKE ?"), params.push(`${f.ns3451}%`);
@@ -111,6 +115,7 @@ export async function createComponent(env: Env, orgId: string, input: z.infer<ty
     org_id: orgId,
     ...input,
     building_id: loc.building_id,
+    part_id: loc.part_id,
     floor_id: loc.floor_id,
     room_id: loc.room_id,
     next_service_at: computeNext(input.last_service_at, input.service_interval_months),
@@ -124,13 +129,15 @@ export async function updateComponent(env: Env, orgId: string, id: string, patch
   const existing = await getComponent(env, orgId, id);
   assertCanEdit(existing);
   const next: Record<string, unknown> = { ...patch, updated_at: now() };
-  if ("room_id" in patch || "floor_id" in patch || "building_id" in patch) {
+  if ("room_id" in patch || "floor_id" in patch || "part_id" in patch || "building_id" in patch) {
     const loc = await resolveWritableLocation(env, orgId, {
       building_id: "building_id" in patch ? patch.building_id : existing.building_id,
+      part_id: "part_id" in patch ? patch.part_id : "building_id" in patch ? null : existing.part_id,
       floor_id: "floor_id" in patch ? patch.floor_id : "building_id" in patch ? null : existing.floor_id,
       room_id: "room_id" in patch ? patch.room_id : "floor_id" in patch || "building_id" in patch ? null : existing.room_id,
     });
     next.building_id = loc.building_id;
+    next.part_id = loc.part_id;
     next.floor_id = loc.floor_id;
     next.room_id = loc.room_id;
   }

@@ -1,16 +1,22 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { Box, Building2, DoorOpen, Ellipsis, FileText, LayoutDashboard, Layers, MapPin, Pencil, Plus, Sparkles, Trash2, Upload } from "lucide-react";
-import type { Artifact, Building, Component, Document, DocumentBrief, Floor, Property, Room, Task } from "@shared/types";
+import { Blocks, Box, Building2, DoorOpen, Ellipsis, FileText, Layers, MapPin, Pencil, Plus, Printer, QrCode, Share2, Sparkles, Trash2, Upload } from "lucide-react";
+import { DOCUMENT_KINDS, partLabel, type Building, type BuildingPart, type Component, type Document, type DocumentBrief, type Floor, type Property, type Room, type Task } from "@shared/types";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { useLeaseModules } from "@/lib/modules";
 import { BuildingLeases } from "@/features/desk/edit";
-import { formatArea, formatDate } from "@/lib/format";
-import { Button, ButtonLink, Card, CardHeader, cn, EmptyState, ErrorState, IconButton, KeyValues, Loading, Menu, MenuItem, PageHeader, Stat, Tabs, useConfirm, useToast } from "@/components/ui";
-import { BuildingFormModal, ComponentFormModal, FloorFormModal, PropertyFormModal, RoomFormModal, TaskFormModal, UploadModal } from "@/components/forms";
+import { boenhetLabel, formatArea, formatDate } from "@/lib/format";
+import { Button, ButtonLink, Card, CardHeader, cn, EmptyState, ErrorState, IconButton, Input, KeyValues, Loading, Menu, MenuItem, PageHeader, Stat, Tabs, useConfirm, useToast } from "@/components/ui";
+import { BuildingFormModal, ComponentFormModal, FloorFormModal, PartFormModal, PropertyFormModal, RoomFormModal, TaskFormModal, UploadModal } from "@/components/forms";
+import { PlacePagesList, PlacePageView, PlaceTabs, usePageTab, usePlacePages } from "@/features/places/PlacePages";
 import { FloorplanModal } from "@/features/floorplan/FloorplanModal";
 import { PlaceCover, PlaceFrame } from "@/features/places/PlacePhoto";
+import { FloorStack, stackLayout } from "@/features/places/FloorStack";
 import { ComponentTable, DocumentTable, TableShell, TaskTable } from "@/components/lists";
+import { PartShareModal, PartsShareAllModal } from "@/features/share/DocumentShare";
+import { QrBulkModal, QrModal } from "@/features/qr/QrModal";
+import { BoligmappaBuildingStatus } from "@/features/boligmappa/BuildingStatus";
+import { usePlaceViewer } from "@/features/documents/PlaceViewer";
 
 function useDelete(path: string, label: string, after: string, message = "Dette kan ikke angres. Underliggende etasjer og rom slettes også.") {
   const call = useOrgApi();
@@ -25,13 +31,32 @@ function useDelete(path: string, label: string, after: string, message = "Dette 
   return { run, dialog };
 }
 
-// ─── Eiendom ─────────────────────────────────────────────────────────────────
+type PlaceUnit = { bmn: string; name: string; unit_number: string | null; address: string | null };
+
+function UnitList({ units }: { units: PlaceUnit[] | undefined }) {
+  if (!units?.length) return null;
+  const shown = units.slice(0, 40);
+  return (
+    <div className="mb-8">
+      <h2 className="mb-3 text-[15px] font-semibold">Boenheter</h2>
+      <ul className="divide-y divide-line rounded-xl border border-line bg-panel">
+        {shown.map((unit) => (
+          <li key={unit.bmn} className="flex items-baseline justify-between gap-3 px-4 py-2.5 text-[13.5px]">
+            <span className="font-medium">{boenhetLabel(unit.unit_number, unit.name)}</span>
+            {unit.address && unit.address !== unit.name ? <span className="truncate text-[12.5px] text-muted">{unit.address}</span> : null}
+          </li>
+        ))}
+      </ul>
+      {units.length > shown.length && <p className="mt-2 text-[13px] text-muted">og {units.length - shown.length} boenheter til</p>}
+    </div>
+  );
+}
 
 export function PropertyPage() {
   const { id } = useParams();
   const { orgId, canEdit } = useOrg();
   const mods = useLeaseModules();
-  const q = useOrgQuery<Property & { document_count: number; buildings: (Building & { floor_count: number; open_tasks: number; document_count: number })[] }>(`/portfolio/properties/${id}`);
+  const q = useOrgQuery<Property & { document_count: number; units: PlaceUnit[]; buildings: (Building & { floor_count: number; open_tasks: number; document_count: number })[] }>(`/portfolio/properties/${id}`);
   const tasks = useOrgQuery<Task[]>(`/tasks?property_id=${id}`);
   useSetFocus("property", id, q.data?.name);
   const panel = useAgentPanel();
@@ -39,16 +64,20 @@ export function PropertyPage() {
   const [newBuilding, setNewBuilding] = useState(false);
   const [openTask, setOpenTask] = useState<Task | null>(null);
   const del = useDelete(`/portfolio/properties/${id}`, "eiendommen", `/o/${orgId}`, "Dette kan ikke angres. Etasjer, rom og leieobjekter på stedet slettes også. Vedtak i køen blir liggende.");
+  const [qr, setQr] = useState(false);
 
   if (q.isLoading) return <Loading />;
   if (q.error) return <ErrorState error={q.error} />;
   const p = q.data!;
+  const units = p.units ?? [];
+  const unitNumbers = units.map((unit) => unit.unit_number).filter((number): number is string => Boolean(number));
+  const unitBit = units.length === 1 ? (unitNumbers[0] ? `Boenhet ${unitNumbers[0]}` : "Boenhet") : units.length > 1 ? `${units.length} boenheter` : null;
   return (
     <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
       <PageHeader
         icon={<MapPin className="size-5" />}
         title={p.name}
-        subtitle={[p.address, [p.postal_code, p.city].filter(Boolean).join(" "), p.gnr && `gnr. ${p.gnr}/bnr. ${p.bnr ?? "–"}`].filter(Boolean).join(" · ") || "Eiendom"}
+        subtitle={[unitBit, p.address, [p.postal_code, p.city].filter(Boolean).join(" "), p.gnr && `gnr. ${p.gnr}/bnr. ${p.bnr ?? "–"}`].filter(Boolean).join(" · ") || "Eiendom"}
         actions={
           <>
             <Button icon={<Sparkles className="size-4" />} onClick={() => panel.ask(`Gi meg en kort statusoversikt for eiendommen «${p.name}»: bygg, åpne oppgaver, service som forfaller og viktige mangler.`)}>
@@ -65,6 +94,9 @@ export function PropertyPage() {
                       <MenuItem icon={<Pencil className="size-4" />} onClick={() => (close(), setEdit(true))}>
                         Rediger
                       </MenuItem>
+                      <MenuItem icon={<QrCode className="size-4" />} onClick={() => (close(), setQr(true))}>
+                        QR-merke
+                      </MenuItem>
                       <MenuItem danger icon={<Trash2 className="size-4" />} onClick={() => (close(), del.run())}>
                         Slett eiendom
                       </MenuItem>
@@ -76,9 +108,11 @@ export function PropertyPage() {
           </>
         }
       />
-      {mods.dokumenter && p.document_count > 0 && <PlaceDocumentsLead orgId={orgId} title="Dokumenter på eiendommen" count={p.document_count} query={`property_id=${p.id}`} archive={`property:${p.id}`} />}
+      <PlaceTabs place={{ type: "property", id: p.id }}>
+      {mods.dokumenter && p.document_count > 0 && <PlaceDocumentsLead orgId={orgId} title="Dokumenter på eiendommen" name={p.name} count={p.document_count} query={`property_id=${p.id}`} archive={`property:${p.id}`} />}
       <PlaceCover kind="properties" id={p.id} name={p.name} hasImage={p.has_image} updatedAt={p.updated_at} />
       {p.description && <p className="-mt-2 mb-6 max-w-3xl text-[14px] text-ink-2">{p.description}</p>}
+      <UnitList units={p.units} />
 
       <h2 className="mb-3 text-[15px] font-semibold">Bygg</h2>
       {p.buildings.length === 0 ? (
@@ -110,9 +144,12 @@ export function PropertyPage() {
           <TaskTable tasks={tasks.data} onOpen={setOpenTask} />
         </>
       )}
+      <PlacePagesList place={{ type: "property", id: p.id }} name={p.name} />
+      </PlaceTabs>
       <PropertyFormModal open={edit} onClose={() => setEdit(false)} property={p} />
       <BuildingFormModal open={newBuilding} onClose={() => setNewBuilding(false)} propertyId={p.id} />
       <TaskFormModal open={!!openTask} onClose={() => setOpenTask(null)} task={openTask ?? undefined} />
+      {qr && <QrModal type="property" id={id!} onClose={() => setQr(false)} />}
       {del.dialog}
     </div>
   );
@@ -120,9 +157,13 @@ export function PropertyPage() {
 
 // ─── Bygg ────────────────────────────────────────────────────────────────────
 
+type PartRow = BuildingPart & { floor_name: string | null; room_count: number; child_count: number; open_tasks: number };
+
 type BuildingDetail = Building & {
   property_name: string;
   floors: (Floor & { room_count: number; room_area: number | null })[];
+  parts: PartRow[];
+  units: PlaceUnit[];
   stats: { documents: number; components: number; open_tasks: number; artifacts: number; ifc_models: number } | null;
 };
 
@@ -143,23 +184,27 @@ export function BuildingPage() {
     ...(mods.drift ? ["bim" as const] : []),
     ...(mods.sider ? ["artifacts" as const] : []),
   ];
-  const tab: Tab = allowed.includes(explicit as Tab)
-    ? (explicit as Tab)
-    : mods.dokumenter && (q.data?.stats?.documents ?? 0) > 0
-      ? "documents"
-      : "overview";
+  const tab: Tab = allowed.includes(explicit as Tab) ? (explicit as Tab) : "overview";
   const setTab = (t: Tab) => setParams({ tab: t }, { replace: true });
+  const pages = usePlacePages({ type: "building", id: id! });
+  const pageTab = usePageTab(pages.tabs);
+  const view = pageTab.active ? null : tab;
   useSetFocus("building", id, q.data?.name);
   const panel = useAgentPanel();
-  const [modal, setModal] = useState<null | "edit" | "floor" | "plan" | "upload" | "component" | "task">(null);
+  const [modal, setModal] = useState<null | "edit" | "floor" | "plan" | "upload" | "component" | "task" | "part">(null);
   const [openTask, setOpenTask] = useState<Task | null>(null);
   const del = useDelete(`/portfolio/buildings/${id}`, "bygget", `/o/${orgId}/properties/${q.data?.property_id ?? ""}`, "Dette kan ikke angres. Etasjer, rom og leieobjekter i bygget slettes også. Vedtak i køen blir liggende.");
+  const [qr, setQr] = useState(false);
+  const [qrBulk, setQrBulk] = useState(false);
 
   if (q.isLoading) return <Loading />;
   if (q.error) return <ErrorState error={q.error} />;
   const b = q.data!;
   const s = b.stats;
   const nextLevel = b.floors.length ? Math.max(...b.floors.map((f) => f.level)) + 1 : 0;
+  const showParts = mods.seksjoner || b.parts.length > 0;
+  const stackFloors = b.floors.map((f) => ({ id: f.id, name: f.name, level: f.level, rooms: f.room_count }));
+  const stacked = stackLayout(stackFloors, b.parts) !== null;
 
   return (
     <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
@@ -185,6 +230,17 @@ export function BuildingPage() {
                     <MenuItem icon={<Pencil className="size-4" />} onClick={() => (close(), setModal("edit"))}>
                       Rediger bygg
                     </MenuItem>
+                    {showParts && (
+                      <MenuItem icon={<Blocks className="size-4" />} onClick={() => (close(), setModal("part"))}>
+                        Ny seksjon eller enhet
+                      </MenuItem>
+                    )}
+                    <MenuItem icon={<QrCode className="size-4" />} onClick={() => (close(), setQr(true))}>
+                      QR-merke
+                    </MenuItem>
+                    <MenuItem icon={<Printer className="size-4" />} onClick={() => (close(), setQrBulk(true))}>
+                      QR-merker for hele bygget
+                    </MenuItem>
                     <MenuItem danger icon={<Trash2 className="size-4" />} onClick={() => (close(), del.run())}>
                       Slett bygg
                     </MenuItem>
@@ -195,22 +251,31 @@ export function BuildingPage() {
           </>
         }
       />
-      <Tabs
-        value={tab}
-        onChange={setTab}
-        tabs={allowed.map((value) => {
-          const count = value === "documents" ? s?.documents : value === "components" ? s?.components : value === "tasks" ? s?.open_tasks : value === "bim" ? s?.ifc_models : value === "artifacts" ? s?.artifacts : undefined;
-          const label = value === "documents" ? "Dokumenter" : value === "overview" ? "Oversikt" : value === "components" ? "Komponenter" : value === "tasks" ? "Oppgaver" : value === "bim" ? "BIM" : "Sider";
-          return { value, label, count };
-        })}
+      <Tabs<string>
+        value={pageTab.active ? `side:${pageTab.active.id}` : tab}
+        onChange={(v) => (v.startsWith("side:") ? pageTab.open(v.slice(5)) : setTab(v as Tab))}
+        tabs={[
+          ...allowed.map((value) => {
+            const count = value === "documents" ? s?.documents : value === "components" ? s?.components : value === "tasks" ? s?.open_tasks : value === "bim" ? s?.ifc_models : value === "artifacts" ? s?.artifacts : undefined;
+            const label = value === "documents" ? "Dokumenter" : value === "overview" ? "Oversikt" : value === "components" ? "Komponenter" : value === "tasks" ? "Oppgaver" : value === "bim" ? "BIM" : "Sider";
+            return { value: value as string, label, count };
+          }),
+          ...pages.tabs.map((a) => ({ value: `side:${a.id}`, label: a.title })),
+        ]}
       />
 
-      {tab === "overview" && (
+      {pageTab.active && <PlacePageView key={pageTab.active.id} artifact={pageTab.active} />}
+
+      {view === "overview" && (
         <>
         {mods.utleie && <BuildingLeases buildingId={b.id} showEmpty />}
         <PlaceCover kind="buildings" id={b.id} name={b.name} hasImage={b.has_image} updatedAt={b.updated_at} />
+        {mods.dokumenter && (
+          <BuildingDocuments buildingId={b.id} buildingName={b.name} propertyId={b.property_id} propertyName={b.property_name} count={s?.documents ?? 0} fromBoligmappa={Boolean(b.boligmappa_number)} />
+        )}
         <div className="grid grid-cols-[minmax(0,1fr)] gap-5 @4xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
           <div>
+            {showParts && !stacked && <BuildingParts building={b} parts={b.parts} onNew={() => setModal("part")} />}
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-[15px] font-semibold">Etasjer</h2>
               <div className={cn("flex gap-2", !canEdit && "hidden")}>
@@ -239,6 +304,10 @@ export function BuildingPage() {
                   </div>
                 }
               />
+            ) : stacked ? (
+              <div className="mb-6">
+                <FloorStack floors={stackFloors} parts={b.parts} />
+              </div>
             ) : (
               <TableShell
                 head={
@@ -267,6 +336,7 @@ export function BuildingPage() {
                   ))}
               </TableShell>
             )}
+            {showParts && stacked && <BuildingParts building={b} parts={b.parts} onNew={() => setModal("part")} />}
           </div>
           <div className="flex flex-col gap-4">
             <div className={cn("grid gap-3", mods.komponenter ? "grid-cols-2" : "grid-cols-1")}>
@@ -289,16 +359,29 @@ export function BuildingPage() {
             </Card>
           </div>
         </div>
+        <UnitList units={b.units} />
         </>
       )}
 
-      {tab === "documents" && <BuildingDocuments buildingId={b.id} propertyId={b.property_id} propertyName={b.property_name} count={s?.documents ?? 0} onUpload={() => setModal("upload")} />}
-      {tab === "components" && <BuildingComponents buildingId={b.id} onNew={() => setModal("component")} />}
-      {tab === "tasks" && <BuildingTasks buildingId={b.id} onNew={() => setModal("task")} onOpen={setOpenTask} />}
-      {tab === "bim" && <BuildingBim buildingId={b.id} onUpload={() => setModal("upload")} onPlan={() => setModal("plan")} />}
-      {tab === "artifacts" && <BuildingArtifacts building={b} />}
+      {view === "documents" && (
+        <PlaceDocumentsLead
+          orgId={orgId}
+          all
+          name={b.name}
+          count={s?.documents ?? 0}
+          query={`building_id=${b.id}&include_property=1`}
+          archive={`building:${b.id}`}
+          showBuilding={false}
+          empty={canEdit && <Button onClick={() => setModal("upload")}>Last opp</Button>}
+        />
+      )}
+      {view === "components" && <BuildingComponents buildingId={b.id} onNew={() => setModal("component")} />}
+      {view === "tasks" && <BuildingTasks buildingId={b.id} onNew={() => setModal("task")} onOpen={setOpenTask} />}
+      {view === "bim" && <BuildingBim buildingId={b.id} onUpload={() => setModal("upload")} onPlan={() => setModal("plan")} />}
+      {view === "artifacts" && <PlacePagesList place={{ type: "building", id: b.id }} name={b.name} showEmpty className="" />}
 
       <BuildingFormModal open={modal === "edit"} onClose={() => setModal(null)} building={b} />
+      <PartFormModal open={modal === "part"} onClose={() => setModal(null)} buildingId={b.id} />
       <FloorFormModal open={modal === "floor"} onClose={() => setModal(null)} buildingId={b.id} nextLevel={nextLevel} />
       <FloorplanModal
         open={modal === "plan"}
@@ -311,39 +394,61 @@ export function BuildingPage() {
       <UploadModal open={modal === "upload"} onClose={() => setModal(null)} defaults={{ property_id: b.property_id, building_id: b.id }} />
       <ComponentFormModal open={modal === "component"} onClose={() => setModal(null)} defaults={{ property_id: b.property_id, building_id: b.id }} />
       <TaskFormModal open={modal === "task" || !!openTask} onClose={() => (setModal(null), setOpenTask(null))} task={openTask ?? undefined} defaults={{ property_id: b.property_id, building_id: b.id }} />
+      {qr && <QrModal type="building" id={id!} onClose={() => setQr(false)} />}
+      {qrBulk && <QrBulkModal buildingId={id!} buildingName={b.name} onClose={() => setQrBulk(false)} />}
       {del.dialog}
     </div>
   );
 }
 
+/** De siste dokumentene på stedet, eller alle (`all`) med søk. Dokumentene åpnes over siden; arkivet er et eget valg. */
 function PlaceDocumentsLead({
   orgId,
   title,
+  name,
   count,
   query,
   archive,
   empty,
   showBuilding = true,
+  all = false,
+  moreTo,
 }: {
   orgId: string;
   title?: string;
+  name: string;
   count: number;
   query: string;
   archive: string;
   empty?: React.ReactNode;
   showBuilding?: boolean;
+  all?: boolean;
+  moreTo?: string;
 }) {
-  const docs = useOrgQuery<DocumentBrief[]>(count > 0 ? `/documents?brief=1&limit=8&${query}` : null, {
+  const docs = useOrgQuery<DocumentBrief[]>(count > 0 ? `/documents?brief=1&limit=${all ? 2000 : 8}&${query}` : null, {
     refetchInterval: (q) => ((q.state.data as DocumentBrief[] | undefined)?.some((d) => d.status === "processing") ? 3000 : false),
   });
+  const viewer = usePlaceViewer(query, name);
+  const [search, setSearch] = useState("");
   const archiveUrl = `/o/${orgId}/documents?vis=${archive}`;
   if (count === 0) {
     return <EmptyState title="Ingen dokumenter" description="Last opp FDV-dokumentasjon, produktdatablad, tegninger og rapporter." action={empty} />;
   }
-  const rows = docs.data ?? [];
-  const more = count > rows.length;
+  const needle = search.trim().toLowerCase();
+  const loaded = docs.data ?? [];
+  const rows = needle ? loaded.filter((d) => `${d.title} ${d.filename} ${DOCUMENT_KINDS[d.kind] ?? ""}`.toLowerCase().includes(needle)) : loaded;
+  const more = !all && count > rows.length;
   return (
-    <section className="mb-8">
+    <section className={title ? "mb-8" : undefined}>
+      {all && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Søk i dokumentene" className="max-w-xs" />
+          <span className="text-[13px] text-muted">{needle ? `${rows.length} av ${loaded.length}` : count === 1 ? "Ett dokument" : `${count} dokumenter`}</span>
+          <ButtonLink to={archiveUrl} size="sm" className="ml-auto">
+            Åpne i arkivet
+          </ButtonLink>
+        </div>
+      )}
       {title && (
         <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
           <div>
@@ -364,6 +469,11 @@ function PlaceDocumentsLead({
               <Link
                 key={doc.id}
                 to={doc.incoming ? archiveUrl : doc.kind === "ifc" ? `/o/${orgId}/models/${doc.id}` : `${archiveUrl}&dok=${doc.id}`}
+                onClick={(e) => {
+                  if (doc.incoming || doc.kind === "ifc" || e.metaKey || e.ctrlKey) return;
+                  e.preventDefault();
+                  viewer.open(doc.id);
+                }}
                 className="flex items-center gap-3 border-b border-line px-4 py-3 last:border-b-0 hover:bg-panel-2"
               >
                 <FileText className="size-4 shrink-0 text-muted" />
@@ -374,13 +484,15 @@ function PlaceDocumentsLead({
               </Link>
             );
           })}
+          {all && needle && !rows.length && <p className="px-4 py-3 text-[13.5px] text-muted">Ingen dokumenter passer «{search.trim()}».</p>}
           {more && (
-            <Link to={archiveUrl} className="block px-4 py-3 text-[13.5px] font-medium text-ink hover:bg-panel-2">
+            <Link to={moreTo ?? archiveUrl} className="block px-4 py-3 text-[13.5px] font-medium text-ink hover:bg-panel-2">
               Se alle {count} dokumenter
             </Link>
           )}
         </div>
       )}
+      {viewer.viewer}
     </section>
   );
 }
@@ -394,19 +506,49 @@ function SectionHead({ title, action }: { title: string; action?: React.ReactNod
   );
 }
 
-function BuildingDocuments({ buildingId, propertyId, propertyName, count, onUpload }: { buildingId: string; propertyId: string; propertyName: string; count: number; onUpload: () => void }) {
-  const { orgId, canEdit } = useOrg();
+function BuildingDocuments({
+  buildingId,
+  buildingName,
+  propertyId,
+  propertyName,
+  count,
+  fromBoligmappa,
+}: {
+  buildingId: string;
+  buildingName: string;
+  propertyId: string;
+  propertyName: string;
+  count: number;
+  fromBoligmappa: boolean;
+}) {
+  const { orgId } = useOrg();
   const onProperty = useOrgQuery<DocumentBrief[]>(`/documents?brief=1&property_id=${propertyId}&limit=500`);
   const elsewhere = (onProperty.data ?? []).filter((d) => d.building_id && d.building_id !== buildingId && !d.incoming).length;
+  if (count === 0 && !fromBoligmappa) return null;
+  const lead = (
+    <PlaceDocumentsLead
+      orgId={orgId}
+      name={buildingName}
+      count={count}
+      query={`building_id=${buildingId}&include_property=1`}
+      archive={`building:${buildingId}`}
+      showBuilding={false}
+      moreTo="?tab=documents"
+    />
+  );
   return (
-    <>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-[18px] font-semibold">Dokumenter</h2>
-        <div className="flex gap-2">
-          {canEdit && <Button size="sm" icon={<Upload className="size-3.5" />} onClick={onUpload}>Last opp</Button>}
-          {count > 0 && <ButtonLink to={`/o/${orgId}/documents?vis=building:${buildingId}`} variant="primary" size="sm">Åpne arkivet</ButtonLink>}
-        </div>
-      </div>
+    <section className="mb-8">
+      <SectionHead
+        title="Dokumenter"
+        action={
+          count > 0 && (
+            <ButtonLink to={`/o/${orgId}/documents?vis=building:${buildingId}`} variant="primary" size="sm">
+              Åpne arkivet
+            </ButtonLink>
+          )
+        }
+      />
+      {fromBoligmappa && <BoligmappaBuildingStatus buildingId={buildingId} fallback={count === 0 ? lead : null} />}
       {elsewhere > 0 && (
         <p className="mb-3 rounded-xl bg-panel-2 px-4 py-3 text-[13.5px] text-ink-2">
           {elsewhere === 1 ? "Ett dokument ligger" : `${elsewhere} dokumenter ligger`} på eiendommen {propertyName}, og vises ikke i denne listen.{" "}
@@ -415,8 +557,8 @@ function BuildingDocuments({ buildingId, propertyId, propertyName, count, onUplo
           </Link>
         </p>
       )}
-      <PlaceDocumentsLead orgId={orgId} count={count} query={`building_id=${buildingId}&include_property=1`} archive={`building:${buildingId}`} showBuilding={false} empty={canEdit ? <Button onClick={onUpload}>Last opp</Button> : undefined} />
-    </>
+      {count > 0 && lead}
+    </section>
   );
 }
 
@@ -526,36 +668,270 @@ function BuildingBim({ buildingId, onUpload, onPlan }: { buildingId: string; onU
   );
 }
 
-function BuildingArtifacts({ building }: { building: BuildingDetail }) {
+// ─── Seksjoner og enheter ────────────────────────────────────────────────────
+
+/** Seksjonene i treorden: hver seksjon fulgt av enhetene under den */
+function partTree(parts: PartRow[], root: string | null = null) {
+  const rows: { part: PartRow; depth: number }[] = [];
+  const ids = new Set(parts.map((p) => p.id));
+  const walk = (parent: string | null, depth: number) => {
+    for (const part of parts.filter((p) => (p.parent_id && ids.has(p.parent_id) ? p.parent_id : root) === parent && p.id !== parent)) {
+      rows.push({ part, depth });
+      if (depth < 6) walk(part.id, depth + 1);
+    }
+  };
+  walk(root, 0);
+  return rows;
+}
+
+function PartsTable({ parts, showFloor = true }: { parts: PartRow[]; showFloor?: boolean }) {
   const { orgId } = useOrg();
-  const panel = useAgentPanel();
-  const agents = useOrgQuery<{ id: string; template: string | null }[]>("/agents");
-  const list = useOrgQuery<Artifact[]>(`/artifacts?building_id=${building.id}`);
-  const builder = agents.data?.find((a) => a.template === "sidebygger")?.id;
   return (
-    <>
+    <TableShell
+      head={
+        <tr className="text-[11.5px] tracking-wide text-muted uppercase">
+          <th className="px-3 py-2 text-left font-semibold">Navn</th>
+          <th className="px-3 py-2 text-left font-semibold">Type</th>
+          {showFloor && <th className="px-3 py-2 text-left font-semibold">Etasje</th>}
+          <th className="px-3 py-2 text-left font-semibold">Rom</th>
+          <th className="px-3 py-2 text-left font-semibold" title="Åpne oppgaver">Oppg.</th>
+        </tr>
+      }
+    >
+      {partTree(parts).map(({ part, depth }) => (
+        <tr key={part.id} className="hover:bg-panel-2/50">
+          <td className="px-3 py-2.5">
+            <Link to={`/o/${orgId}/parts/${part.id}`} className="flex items-center gap-2 font-medium hover:underline" style={{ paddingLeft: depth * 18 }}>
+              <Blocks className="size-4 shrink-0 text-muted" />
+              <span className="truncate">{partLabel(part)}</span>
+            </Link>
+          </td>
+          <td className="px-3 py-2.5 text-ink-2">{part.kind}</td>
+          {showFloor && <td className="px-3 py-2.5 text-ink-2">{part.floor_name ?? "–"}</td>}
+          <td className="px-3 py-2.5 text-ink-2 tabular-nums">{part.room_count}</td>
+          <td className={cn("px-3 py-2.5 tabular-nums", part.open_tasks > 0 ? "text-warn" : "text-ink-2")}>{part.open_tasks}</td>
+        </tr>
+      ))}
+    </TableShell>
+  );
+}
+
+function BuildingParts({ building, parts, onNew }: { building: { id: string; name: string }; parts: PartRow[]; onNew: () => void }) {
+  const { canEdit } = useOrg();
+  const mods = useLeaseModules();
+  const [shareAll, setShareAll] = useState(false);
+  return (
+    <div className="mb-6">
       <SectionHead
-        title="Sider"
+        title="Seksjoner og enheter"
         action={
-          <Button size="sm" icon={<Sparkles className="size-3.5" />} onClick={() => panel.ask(`Lag en side (artifact) for bygget «${building.name}» (plank://building/${building.id}) som viser åpne oppgaver, service som forfaller og komponenter med dårlig tilstand.`, { agentId: builder, newConversation: true })}>
-            Lag side med agent
-          </Button>
+          canEdit && (
+            <div className="flex gap-2">
+              {mods.dokumenter && parts.length > 0 && (
+                <Button size="sm" variant="ghost" icon={<Share2 className="size-3.5" />} onClick={() => setShareAll(true)}>
+                  Del mappene
+                </Button>
+              )}
+              <Button size="sm" icon={<Plus className="size-3.5" />} onClick={onNew}>
+                Ny
+              </Button>
+            </div>
+          )
         }
       />
-      {list.data?.length ? (
-        <div className="grid gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
-          {list.data.map((a) => (
-            <Link key={a.id} to={`/o/${orgId}/artifacts/${a.id}`} className="rounded-xl border border-line bg-panel p-4 hover:border-line-strong">
-              <LayoutDashboard className="mb-2 size-5 text-accent" />
-              <div className="font-semibold">{a.title}</div>
-              <div className="mt-0.5 line-clamp-2 text-[12.5px] text-muted">{a.description}</div>
-            </Link>
-          ))}
-        </div>
+      {shareAll && <PartsShareAllModal building={building} count={parts.length} onClose={() => setShareAll(false)} />}
+      {parts.length ? (
+        <PartsTable parts={parts} />
       ) : (
-        <EmptyState icon={<LayoutDashboard className="size-5" />} title="Ingen sider for bygget" description="Be en agent lage et dashboard, en rapport eller en sjekkliste – med levende data fra Plank." />
+        <EmptyState
+          icon={<Blocks className="size-5" />}
+          title="Ingen seksjoner ennå"
+          description="Del bygget i seksjoner, oppganger eller fløyer, og legg leiligheter og lokaler under dem. Rom, komponenter, oppgaver og dokumenter kan knyttes til dem."
+          action={canEdit ? <Button onClick={onNew}>Ny seksjon</Button> : undefined}
+        />
       )}
-    </>
+    </div>
+  );
+}
+
+type PartDetail = PartRow & {
+  building_name: string;
+  property_id: string;
+  property_name: string;
+  parent_name: string | null;
+  parent_number: string | null;
+  children: PartRow[];
+  rooms: (Room & { floor_name: string; floor_level: number })[];
+};
+
+export function PartPage() {
+  const { id } = useParams();
+  const { orgId, canEdit } = useOrg();
+  const mods = useLeaseModules();
+  const q = useOrgQuery<PartDetail>(`/portfolio/parts/${id}`);
+  const tasks = useOrgQuery<Task[]>(`/tasks?part_id=${id}&status=open`);
+  const comps = useOrgQuery<Component[]>(mods.komponenter ? `/components?part_id=${id}` : null);
+  const docs = useOrgQuery<Document[]>(mods.dokumenter ? `/documents?part_id=${id}` : null);
+  useSetFocus("part", id, q.data ? `${q.data.building_name} › ${partLabel(q.data)}` : undefined);
+  const panel = useAgentPanel();
+  const [modal, setModal] = useState<null | "edit" | "child" | "component" | "task" | "upload" | "share">(null);
+  const [openTask, setOpenTask] = useState<Task | null>(null);
+  const del = useDelete(
+    `/portfolio/parts/${id}`,
+    q.data ? `«${partLabel(q.data)}»` : "seksjonen",
+    q.data?.parent_id ? `/o/${orgId}/parts/${q.data.parent_id}` : `/o/${orgId}/buildings/${q.data?.building_id ?? ""}`,
+    "Dette kan ikke angres. Enheter under slettes også. Rom, komponenter, oppgaver og dokumenter blir liggende i bygget.",
+  );
+  const [qr, setQr] = useState(false);
+
+  if (q.isLoading) return <Loading />;
+  if (q.error) return <ErrorState error={q.error} />;
+  const p = q.data!;
+  const label = partLabel(p);
+  const loc = { property_id: p.property_id, building_id: p.building_id, part_id: p.id, floor_id: p.floor_id ?? "" };
+  const crumbs = [
+    { label: p.property_name, to: `/o/${orgId}/properties/${p.property_id}` },
+    { label: p.building_name, to: `/o/${orgId}/buildings/${p.building_id}` },
+    ...(p.parent_id && p.parent_name ? [{ label: partLabel({ name: p.parent_name, number: p.parent_number }), to: `/o/${orgId}/parts/${p.parent_id}` }] : []),
+  ];
+  const roomArea = p.rooms.reduce((a, r) => a + (r.area ?? 0), 0);
+  return (
+    <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
+      <PageHeader
+        crumbs={crumbs}
+        icon={<Blocks className="size-5" />}
+        title={label}
+        subtitle={[p.kind, p.usage, p.floor_name, p.area ? formatArea(p.area) : roomArea ? `${formatArea(roomArea)} romareal` : null].filter(Boolean).join(" · ")}
+        actions={
+          <>
+            {canEdit && (
+              <Button icon={<Plus className="size-4" />} onClick={() => setModal("task")}>
+                Meld avvik
+              </Button>
+            )}
+            {canEdit && mods.dokumenter && (
+              <Button icon={<Share2 className="size-4" />} onClick={() => setModal("share")}>
+                {p.share_mode && p.share_mode !== "off" ? "Mappen er delt" : "Del mappen"}
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              icon={<Sparkles className="size-4" />}
+              onClick={() => panel.ask(`Oppsummer status for ${p.kind.toLowerCase()} «${label}» i ${p.building_name}: åpne oppgaver og avvik, komponenter, service som forfaller og dokumentasjon.`)}
+            >
+              Oppsummer
+            </Button>
+            {canEdit && (
+              <Menu trigger={() => <IconButton label="Mer"><Ellipsis className="size-4" /></IconButton>}>
+                {(close) => (
+                  <>
+                    <MenuItem icon={<Pencil className="size-4" />} onClick={() => (close(), setModal("edit"))}>
+                      Rediger
+                    </MenuItem>
+                    <MenuItem icon={<Blocks className="size-4" />} onClick={() => (close(), setModal("child"))}>
+                      Ny enhet under
+                    </MenuItem>
+                    {mods.dokumenter && (
+                      <MenuItem icon={<Upload className="size-4" />} onClick={() => (close(), setModal("upload"))}>
+                        Last opp dokumenter
+                      </MenuItem>
+                    )}
+                    <MenuItem icon={<QrCode className="size-4" />} onClick={() => (close(), setQr(true))}>
+                      QR-merke
+                    </MenuItem>
+                    <MenuItem danger icon={<Trash2 className="size-4" />} onClick={() => (close(), del.run())}>
+                      Slett
+                    </MenuItem>
+                  </>
+                )}
+              </Menu>
+            )}
+          </>
+        }
+      />
+      <PlaceTabs place={{ type: "part", id: p.id }}>
+        {p.description && <p className="-mt-2 mb-6 max-w-3xl text-[14px] text-ink-2">{p.description}</p>}
+        {p.children.length > 0 && (
+          <div className="mb-8">
+            <SectionHead
+              title="Enheter"
+              action={
+                canEdit && (
+                  <Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => setModal("child")}>
+                    Ny enhet
+                  </Button>
+                )
+              }
+            />
+            <PartsTable parts={p.children} />
+          </div>
+        )}
+        <SectionHead title="Rom" />
+        {p.rooms.length ? (
+          <TableShell
+            head={
+              <tr className="text-[11.5px] tracking-wide text-muted uppercase">
+                <th className="px-3 py-2 text-left font-semibold">Nr.</th>
+                <th className="px-3 py-2 text-left font-semibold">Rom</th>
+                <th className="px-3 py-2 text-left font-semibold">Etasje</th>
+                <th className="px-3 py-2 text-left font-semibold">Areal</th>
+              </tr>
+            }
+          >
+            {p.rooms.map((r) => (
+              <tr key={r.id} className="hover:bg-panel-2/50">
+                <td className="px-3 py-2.5 font-mono text-[12.5px] text-ink-2">{r.number ?? "–"}</td>
+                <td className="px-3 py-2.5">
+                  <Link to={`/o/${orgId}/rooms/${r.id}`} className="font-medium hover:underline">
+                    {r.name}
+                  </Link>
+                </td>
+                <td className="px-3 py-2.5 text-ink-2">{r.floor_name}</td>
+                <td className="px-3 py-2.5 text-ink-2 tabular-nums">{formatArea(r.area)}</td>
+              </tr>
+            ))}
+          </TableShell>
+        ) : (
+          <p className="text-[13px] text-muted">Ingen rom er knyttet hit. Velg seksjonen når du redigerer et rom.</p>
+        )}
+
+        {tasks.data && tasks.data.length > 0 && (
+          <>
+            <h2 className="mt-8 mb-3 text-[15px] font-semibold">Åpne oppgaver</h2>
+            <TaskTable tasks={tasks.data} onOpen={setOpenTask} showBuilding={false} />
+          </>
+        )}
+        {mods.komponenter && (
+          <>
+            <div className="mt-8 mb-3 flex items-center justify-between">
+              <h2 className="text-[15px] font-semibold">Komponenter</h2>
+              {canEdit && (
+                <Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => setModal("component")}>
+                  Ny komponent
+                </Button>
+              )}
+            </div>
+            {comps.data?.length ? <ComponentTable components={comps.data} /> : <div className="text-[13px] text-muted">Ingen komponenter registrert.</div>}
+          </>
+        )}
+        {mods.dokumenter && docs.data && docs.data.length > 0 && (
+          <>
+            <h2 className="mt-8 mb-3 text-[15px] font-semibold">Dokumenter</h2>
+            <DocumentTable documents={docs.data} showLocation={false} place={{ query: `part_id=${p.id}`, name: label }} />
+          </>
+        )}
+        <PlacePagesList place={{ type: "part", id: p.id }} name={label} showEmpty={canEdit} />
+      </PlaceTabs>
+
+      <PartFormModal open={modal === "edit"} onClose={() => setModal(null)} buildingId={p.building_id} part={p} />
+      <PartFormModal open={modal === "child"} onClose={() => setModal(null)} buildingId={p.building_id} parentId={p.id} />
+      <ComponentFormModal open={modal === "component"} onClose={() => setModal(null)} defaults={loc} />
+      <UploadModal open={modal === "upload"} onClose={() => setModal(null)} defaults={loc} />
+      {modal === "share" && <PartShareModal part={p} label={label} onClose={() => setModal(null)} />}
+      <TaskFormModal open={modal === "task" || !!openTask} onClose={() => (setModal(null), setOpenTask(null))} task={openTask ?? undefined} defaults={{ ...loc, type: openTask ? undefined : "avvik" }} />
+      {qr && <QrModal type="part" id={id!} onClose={() => setQr(false)} />}
+      {del.dialog}
+    </div>
   );
 }
 
@@ -565,17 +941,27 @@ export function FloorPage() {
   const { id } = useParams();
   const { orgId, canEdit } = useOrg();
   const mods = useLeaseModules();
-  const q = useOrgQuery<Floor & { building_name: string; property_id: string; property_name: string; rooms: (Room & { component_count: number })[] }>(`/portfolio/floors/${id}`);
+  const q = useOrgQuery<
+    Floor & {
+      building_name: string;
+      property_id: string;
+      property_name: string;
+      rooms: (Room & { component_count: number; part_name: string | null; part_number: string | null })[];
+      parts: (PartRow & { parent_name: string | null })[];
+    }
+  >(`/portfolio/floors/${id}`);
   const comps = useOrgQuery<Component[]>(`/components?floor_id=${id}`);
   useSetFocus("floor", id, q.data ? `${q.data.building_name} › ${q.data.name}` : undefined);
   const [modal, setModal] = useState<null | "edit" | "room" | "component">(null);
   const [editRoom, setEditRoom] = useState<Room | null>(null);
   const del = useDelete(`/portfolio/floors/${id}`, "etasjen", `/o/${orgId}/buildings/${q.data?.building_id ?? ""}`);
+  const [qr, setQr] = useState(false);
 
   if (q.isLoading) return <Loading />;
   if (q.error) return <ErrorState error={q.error} />;
   const f = q.data!;
   const totalArea = f.rooms.reduce((a, r) => a + (r.area ?? 0), 0);
+  const roomParts = f.rooms.some((r) => r.part_id);
   return (
     <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
       <PageHeader
@@ -585,7 +971,14 @@ export function FloorPage() {
         ]}
         icon={<Layers className="size-5" />}
         title={f.name}
-        subtitle={`${f.rooms.length} rom · ${formatArea(totalArea || null)} romareal · nivå ${f.level}`}
+        subtitle={[
+          f.parts.length > 0 && `${f.parts.length} ${f.parts.length === 1 ? "seksjon eller enhet" : "seksjoner og enheter"}`,
+          `${f.rooms.length} rom`,
+          totalArea > 0 && `${formatArea(totalArea)} romareal`,
+          `nivå ${f.level}`,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
         actions={
           canEdit && (
             <>
@@ -598,6 +991,9 @@ export function FloorPage() {
                     <MenuItem icon={<Pencil className="size-4" />} onClick={() => (close(), setModal("edit"))}>
                       Rediger etasje
                     </MenuItem>
+                    <MenuItem icon={<QrCode className="size-4" />} onClick={() => (close(), setQr(true))}>
+                      QR-merke
+                    </MenuItem>
                     <MenuItem danger icon={<Trash2 className="size-4" />} onClick={() => (close(), del.run())}>
                       Slett etasje
                     </MenuItem>
@@ -608,8 +1004,19 @@ export function FloorPage() {
           )
         }
       />
+      <PlaceTabs place={{ type: "floor", id: f.id }}>
+      {f.parts.length > 0 && <FloorParts parts={f.parts} />}
       <h2 className="mb-3 text-[15px] font-semibold">Rom</h2>
-      {f.rooms.length === 0 ? (
+      {f.rooms.length === 0 && f.parts.length > 0 ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-line px-4 py-3 text-[13px] text-muted">
+          Ingen rom registrert i etasjen.
+          {canEdit && (
+            <Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => setModal("room")}>
+              Nytt rom
+            </Button>
+          )}
+        </div>
+      ) : f.rooms.length === 0 ? (
         <EmptyState icon={<DoorOpen className="size-5" />} title="Ingen rom" action={canEdit ? <Button onClick={() => setModal("room")}>Nytt rom</Button> : undefined} />
       ) : (
         <TableShell
@@ -618,6 +1025,7 @@ export function FloorPage() {
               <th className="px-3 py-2 text-left font-semibold">Nr.</th>
               <th className="px-3 py-2 text-left font-semibold">Rom</th>
               <th className="px-3 py-2 text-left font-semibold">Funksjon</th>
+              {roomParts && <th className="px-3 py-2 text-left font-semibold">Seksjon</th>}
               <th className="px-3 py-2 text-left font-semibold">Areal</th>
               {mods.komponenter && <th className="px-3 py-2 text-left font-semibold">Komponenter</th>}
               <th className="w-10" />
@@ -633,6 +1041,17 @@ export function FloorPage() {
                 </Link>
               </td>
               <td className="px-3 py-2.5 text-ink-2">{r.usage ?? "–"}</td>
+              {roomParts && (
+                <td className="px-3 py-2.5 text-ink-2">
+                  {r.part_id && r.part_name ? (
+                    <Link to={`/o/${orgId}/parts/${r.part_id}`} className="hover:underline">
+                      {partLabel({ name: r.part_name, number: r.part_number })}
+                    </Link>
+                  ) : (
+                    "–"
+                  )}
+                </td>
+              )}
               <td className="px-3 py-2.5 text-ink-2 tabular-nums">{formatArea(r.area)}</td>
               {mods.komponenter && <td className="px-3 py-2.5 text-ink-2 tabular-nums">{r.component_count}</td>}
               <td className="px-2">
@@ -659,10 +1078,75 @@ export function FloorPage() {
           {comps.data?.length ? <ComponentTable components={comps.data} /> : <div className="text-[13px] text-muted">Ingen komponenter registrert.</div>}
         </>
       )}
+      <PlacePagesList place={{ type: "floor", id: f.id }} name={`${f.building_name} › ${f.name}`} />
+      </PlaceTabs>
       <FloorFormModal open={modal === "edit"} onClose={() => setModal(null)} floor={f} />
       <RoomFormModal open={modal === "room" || !!editRoom} onClose={() => (setModal(null), setEditRoom(null))} floorId={f.id} room={editRoom ?? undefined} />
       <ComponentFormModal open={modal === "component"} onClose={() => setModal(null)} defaults={{ property_id: f.property_id, building_id: f.building_id, floor_id: f.id }} />
+      {qr && <QrModal type="floor" id={id!} onClose={() => setQr(false)} />}
       {del.dialog}
+    </div>
+  );
+}
+
+/** Seksjonene og enhetene i etasjen, gruppert etter oppgangen de hører til */
+function FloorParts({ parts }: { parts: (PartRow & { parent_name: string | null })[] }) {
+  const { orgId } = useOrg();
+  const groups = new Map<string, { name: string | null; parts: typeof parts }>();
+  for (const part of parts) {
+    const key = part.parent_id ?? "";
+    const group = groups.get(key) ?? { name: part.parent_id ? part.parent_name : null, parts: [] };
+    group.parts.push(part);
+    groups.set(key, group);
+  }
+  const titled = groups.size > 1 || [...groups.values()].some((g) => g.name);
+  return (
+    <div className="mb-8">
+      <h2 className="mb-3 text-[15px] font-semibold">Seksjoner og enheter</h2>
+      <div className="flex flex-col gap-4">
+        {[...groups.entries()].map(([key, group]) => (
+          <div key={key}>
+            {titled && (
+              <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-ink-2">
+                {group.name && key ? (
+                  <Link to={`/o/${orgId}/parts/${key}`} className="flex items-center gap-1.5 hover:underline">
+                    <Blocks className="size-3.5 text-muted" />
+                    {group.name}
+                  </Link>
+                ) : (
+                  "Rett under bygget"
+                )}
+                <span className="font-normal text-muted">· {group.parts.length}</span>
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-2 @xl:grid-cols-2 @4xl:grid-cols-3">
+              {group.parts.map((part) => {
+                const meta = [part.kind, part.usage, part.area && formatArea(part.area)].filter(Boolean).join(" · ");
+                return (
+                  <Link
+                    key={part.id}
+                    to={`/o/${orgId}/parts/${part.id}`}
+                    className="group flex min-w-0 items-center gap-3 rounded-xl border border-line bg-panel px-3 py-2.5 transition-colors hover:border-line-strong hover:bg-panel-2"
+                  >
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-panel-2 text-muted group-hover:text-ink">
+                      <Blocks className="size-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[14px] font-medium">{partLabel(part)}</span>
+                      {meta && <span className="block truncate text-[12px] text-muted">{meta}</span>}
+                    </span>
+                    <span className="flex shrink-0 flex-col items-end gap-0.5 text-[11.5px] text-muted tabular-nums">
+                      {part.room_count > 0 && <span>{part.room_count} rom</span>}
+                      {part.child_count > 0 && <span>{part.child_count} enheter</span>}
+                      {part.open_tasks > 0 && <span className="text-warn">{part.open_tasks} oppg.</span>}
+                    </span>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -673,23 +1157,26 @@ export function RoomPage() {
   const { id } = useParams();
   const { orgId, canEdit } = useOrg();
   const mods = useLeaseModules();
-  const q = useOrgQuery<Room & { floor_name: string; building_name: string; property_id: string }>(`/portfolio/rooms/${id}`);
+  const q = useOrgQuery<Room & { floor_name: string; building_name: string; property_id: string; part_name: string | null; part_number: string | null }>(`/portfolio/rooms/${id}`);
   const comps = useOrgQuery<Component[]>(`/components?room_id=${id}`);
   const docs = useOrgQuery<Document[]>(`/documents?room_id=${id}`);
   useSetFocus("room", id, q.data ? `${q.data.number ? q.data.number + " " : ""}${q.data.name}` : undefined);
   const panel = useAgentPanel();
   const [modal, setModal] = useState<null | "edit" | "component" | "task">(null);
   const del = useDelete(`/portfolio/rooms/${id}`, "rommet", `/o/${orgId}/floors/${q.data?.floor_id ?? ""}`);
+  const [qr, setQr] = useState(false);
 
   if (q.isLoading) return <Loading />;
   if (q.error) return <ErrorState error={q.error} />;
   const r = q.data!;
-  const loc = { property_id: r.property_id, building_id: r.building_id, floor_id: r.floor_id, room_id: r.id };
+  const loc = { property_id: r.property_id, building_id: r.building_id, part_id: r.part_id ?? "", floor_id: r.floor_id, room_id: r.id };
+  const partName = r.part_id && r.part_name ? partLabel({ name: r.part_name, number: r.part_number }) : null;
   return (
     <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
       <PageHeader
         crumbs={[
           { label: r.building_name, to: `/o/${orgId}/buildings/${r.building_id}` },
+          ...(partName ? [{ label: partName, to: `/o/${orgId}/parts/${r.part_id}` }] : []),
           { label: r.floor_name, to: `/o/${orgId}/floors/${r.floor_id}` },
         ]}
         icon={<DoorOpen className="size-5" />}
@@ -712,6 +1199,9 @@ export function RoomPage() {
                     <MenuItem icon={<Pencil className="size-4" />} onClick={() => (close(), setModal("edit"))}>
                       Rediger rom
                     </MenuItem>
+                    <MenuItem icon={<QrCode className="size-4" />} onClick={() => (close(), setQr(true))}>
+                      QR-merke
+                    </MenuItem>
                     <MenuItem danger icon={<Trash2 className="size-4" />} onClick={() => (close(), del.run())}>
                       Slett rom
                     </MenuItem>
@@ -722,6 +1212,7 @@ export function RoomPage() {
           </>
         }
       />
+      <PlaceTabs place={{ type: "room", id: r.id }}>
       {mods.komponenter && (
         <>
           <div className="mb-3 flex items-center justify-between">
@@ -738,12 +1229,15 @@ export function RoomPage() {
       {mods.dokumenter && docs.data && docs.data.length > 0 && (
         <>
           <h2 className="mt-8 mb-3 text-[15px] font-semibold">Dokumenter</h2>
-          <DocumentTable documents={docs.data} showLocation={false} />
+          <DocumentTable documents={docs.data} showLocation={false} place={{ query: `room_id=${r.id}`, name: `${r.number ? r.number + " " : ""}${r.name}` }} />
         </>
       )}
+      <PlacePagesList place={{ type: "room", id: r.id }} name={`${r.number ? r.number + " " : ""}${r.name}`} />
+      </PlaceTabs>
       <RoomFormModal open={modal === "edit"} onClose={() => setModal(null)} room={r} />
       <ComponentFormModal open={modal === "component"} onClose={() => setModal(null)} defaults={loc} />
       <TaskFormModal open={modal === "task"} onClose={() => setModal(null)} defaults={{ ...loc, type: "avvik" }} />
+      {qr && <QrModal type="room" id={id!} onClose={() => setQr(false)} />}
       {del.dialog}
     </div>
   );

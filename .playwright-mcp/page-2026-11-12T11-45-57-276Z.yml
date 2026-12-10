@@ -1,0 +1,181 @@
+- generic [ref=e62]:
+  - complementary [ref=e63]:
+    - generic [ref=e64]:
+      - button "Test Plank" [ref=e68]:
+        - generic [ref=e75]:
+          - generic [ref=e76]: Test
+          - generic [ref=e77]: Plank
+      - button "Søk … ⌘K" [ref=e82]:
+        - generic [ref=e86]: Søk …
+        - generic [ref=e87]: ⌘K
+      - navigation [ref=e88]:
+        - link "Oversikt" [ref=e89] [cursor=pointer]:
+          - /url: /o/org_localtest
+        - link "Kart" [ref=e95] [cursor=pointer]:
+          - /url: /o/org_localtest/kart
+        - link "Oppgaver" [ref=e100] [cursor=pointer]:
+          - /url: /o/org_localtest/tasks
+        - link "Dokumenter" [ref=e106] [cursor=pointer]:
+          - /url: /o/org_localtest/documents
+        - link "Komponenter" [ref=e112] [cursor=pointer]:
+          - /url: /o/org_localtest/components
+        - link "Sider" [ref=e117] [cursor=pointer]:
+          - /url: /o/org_localtest/artifacts
+        - generic [ref=e125]:
+          - generic [ref=e126]: Mine sider
+          - generic [ref=e127]:
+            - link "Eiendomspuls – tilstand, oppgaver og dokumentasjon" [ref=e128] [cursor=pointer]:
+              - /url: /o/org_localtest/artifacts/art_0mv17y53dob3xyaplek
+            - link "Leverandører" [ref=e136] [cursor=pointer]:
+              - /url: /o/org_localtest/artifacts/art_0mw4yuvtcloa0ijjfte
+      - generic [ref=e144]:
+        - generic [ref=e145]: Portefølje
+        - button "Legg til" [ref=e149]
+      - generic [ref=e151]:
+        - generic [ref=e152]:
+          - generic [ref=e153]:
+            - button "Skjul" [ref=e154]
+            - link "Elvebakken borettslag (demo)" [ref=e157] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y526q8hzz4oabu
+          - generic [ref=e164]:
+            - button "Vis" [ref=e165]
+            - link "Blokk 1" [ref=e168] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y5266xh2e21l0p
+        - generic [ref=e175]:
+          - generic [ref=e176]:
+            - button "Skjul" [ref=e177]
+            - link "Sagbruket kontorpark (demo)" [ref=e180] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y525si45dvzten
+          - generic [ref=e186]:
+            - generic [ref=e187]:
+              - button "Skjul" [ref=e482]
+              - link "Hovedbygg" [ref=e191] [cursor=pointer]:
+                - /url: /o/org_localtest/buildings/bld_0mv17y525l7h3i1tkhe
+            - generic [ref=e484]:
+              - button "Vis" [ref=e485]
+              - link "3. etasje 2" [ref=e488] [cursor=pointer]:
+                - /url: /o/org_localtest/floors/flr_0mv17y525sl6azldetk
+                - generic "3. etasje" [ref=e494]
+                - generic [ref=e495]: "2"
+            - generic [ref=e497]:
+              - button "Vis" [ref=e498]
+              - link "2. etasje 3" [ref=e501] [cursor=pointer]:
+                - /url: /o/org_localtest/floors/flr_0mv17y52501jbthr7dq
+                - generic "2. etasje" [ref=e507]
+                - generic [ref=e508]: "3"
+            - generic [ref=e510]:
+              - button "Vis" [ref=e511]
+              - link "1. etasje 3" [ref=e514] [cursor=pointer]:
+                - /url: /o/org_localtest/floors/flr_0mv17y5256eo43shos5
+                - generic "1. etasje" [ref=e520]
+                - generic [ref=e521]: "3"
+            - generic [ref=e523]:
+              - button "Vis" [ref=e524]
+              - link "Kjeller (U1) 3" [ref=e527] [cursor=pointer]:
+                - /url: /o/org_localtest/floors/flr_0mv17y5253db87tl92s
+                - generic "Kjeller (U1)" [ref=e533]
+                - generic [ref=e534]: "3"
+          - generic [ref=e199]:
+            - button "Vis" [ref=e200]
+            - link "Lagerhall" [ref=e203] [cursor=pointer]:
+              - /url: /o/org_localtest/buildings/bld_0mv17y525xfez0xmsi5
+      - button "AI-bruk 0 %" [ref=e212]:
+        - generic [ref=e213]: AI-bruk
+        - generic [ref=e214]: 0 %
+      - button "H Henrik" [ref=e218]:
+        - generic [ref=e219]: H
+        - generic [ref=e220]: Henrik
+  - main [ref=e221]:
+    - generic [ref=e222]:
+      - generic [ref=e224]:
+        - generic [ref=e225]:
+          - generic [ref=e226]: 3 komponenter har service på overtid
+          - generic [ref=e227]: Se hva som bør gjøres først.
+        - link "Se service" [ref=e228] [cursor=pointer]:
+          - /url: /o/org_localtest/components?forfalt=1
+      - generic [ref=e535]:
+        - generic [ref=e536]:
+          - navigation [ref=e537]:
+            - link "Sagbruket kontorpark (demo)" [ref=e539] [cursor=pointer]:
+              - /url: /o/org_localtest/properties/prp_0mv17y525si45dvzten
+          - generic [ref=e540]:
+            - generic [ref=e547]:
+              - heading "Hovedbygg" [level=1] [ref=e548]
+              - generic [ref=e549]: Kontor · bygget 2019 · BTA 4 200 m² · bygningsnr. 300112233
+            - generic [ref=e550]:
+              - button "Last opp" [ref=e551]
+              - button "Oppsummer" [ref=e555]
+              - button "Mer" [ref=e561]
+        - generic [ref=e566]:
+          - button "Dokumenter 5" [ref=e567]:
+            - text: Dokumenter
+            - generic [ref=e568]: "5"
+          - button "Oversikt" [ref=e569]
+          - button "Komponenter 6" [ref=e570]:
+            - text: Komponenter
+            - generic [ref=e571]: "6"
+          - button "Oppgaver 5" [ref=e572]:
+            - text: Oppgaver
+            - generic [ref=e573]: "5"
+          - button "BIM 1" [ref=e574]:
+            - text: BIM
+            - generic [ref=e575]: "1"
+          - button "Sider 1" [ref=e576]:
+            - text: Sider
+            - generic [ref=e577]: "1"
+        - generic [ref=e578]:
+          - heading "Dokumenter" [level=2] [ref=e579]
+          - generic [ref=e580]:
+            - button "Last opp" [ref=e581]
+            - link "Åpne arkivet" [ref=e585] [cursor=pointer]:
+              - /url: /o/org_localtest/documents?vis=building:bld_0mv17y525l7h3i1tkhe
+        - generic [ref=e587]:
+          - link "Hovedbygg – arkitektmodell (IFC) 9. okt. 2026" [ref=e588] [cursor=pointer]:
+            - /url: /o/org_localtest/models/doc_0mv17y53as43tr4wzeh
+            - generic [ref=e592]:
+              - generic [ref=e593]: Hovedbygg – arkitektmodell (IFC)
+              - generic [ref=e594]: 9. okt. 2026
+          - link "Liftverk LV-630 – serviceavtale og periodisk kontroll 9. okt. 2026" [ref=e595] [cursor=pointer]:
+            - /url: /o/org_localtest/documents?vis=building:bld_0mv17y525l7h3i1tkhe&dok=doc_0mv17y535diih4ctp85
+            - generic [ref=e599]:
+              - generic [ref=e600]: Liftverk LV-630 – serviceavtale og periodisk kontroll
+              - generic [ref=e601]: 9. okt. 2026
+          - link "Tilstandsanalyse Sagbruket kontorpark 2025 (NS 3424) 9. okt. 2026" [ref=e602] [cursor=pointer]:
+            - /url: /o/org_localtest/documents?vis=building:bld_0mv17y525l7h3i1tkhe&dok=doc_0mv17y532nwdizrylb5
+            - generic [ref=e606]:
+              - generic [ref=e607]: Tilstandsanalyse Sagbruket kontorpark 2025 (NS 3424)
+              - generic [ref=e608]: 9. okt. 2026
+          - link "Brannalarmanlegg Hovedbygg – FDV-dokumentasjon 9. okt. 2026" [ref=e609] [cursor=pointer]:
+            - /url: /o/org_localtest/documents?vis=building:bld_0mv17y525l7h3i1tkhe&dok=doc_0mv17y52z3bw7ldy8zc
+            - generic [ref=e613]:
+              - generic [ref=e614]: Brannalarmanlegg Hovedbygg – FDV-dokumentasjon
+              - generic [ref=e615]: 9. okt. 2026
+          - link "Nordluft NL-4000 – drifts- og vedlikeholdsinstruks 9. okt. 2026" [ref=e616] [cursor=pointer]:
+            - /url: /o/org_localtest/documents?vis=building:bld_0mv17y525l7h3i1tkhe&dok=doc_0mv17y52eu7me183y05
+            - generic [ref=e620]:
+              - generic [ref=e621]: Nordluft NL-4000 – drifts- og vedlikeholdsinstruks
+              - generic [ref=e622]: 9. okt. 2026
+  - complementary [ref=e420]:
+    - generic [ref=e421]:
+      - button "Hjelp" [ref=e424]:
+        - generic "Gnisten" [ref=e425]
+      - button "Historikk" [ref=e436]
+      - button "Ny samtale" [ref=e441]
+      - button "Lukk panel (⌘J)" [ref=e443]
+    - generic [ref=e448]:
+      - generic [ref=e449]:
+        - generic "Gnisten" [ref=e450]
+        - generic [ref=e458]: Hjelp
+        - generic [ref=e459]: Forklarer hvordan Plank brukes, og holder hjelpesenteret oppdatert med skjermbilder.
+      - generic [ref=e460]:
+        - button "Hvordan laster jeg opp FDV-dokumentasjon?" [ref=e461]
+        - button "Hvordan registrerer jeg et avvik?" [ref=e462]
+        - button "Hvor ser jeg service som forfaller?" [ref=e463]
+    - generic [ref=e465]:
+      - generic [ref=e467]:
+        - generic [ref=e471]: Hovedbygg
+        - button "Fjern kontekst" [ref=e472]
+      - textbox "Spør Hjelp …" [ref=e476]
+      - generic [ref=e477]:
+        - generic [ref=e478]: Enter sender · Shift+Enter ny linje
+        - button "Send" [disabled] [ref=e479]

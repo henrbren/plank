@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv, Env } from "../env";
-import { assertCanEdit, assertCanEditEntity, sees } from "../lib/access";
+import { assertCanEdit, assertFullScope, sees } from "../lib/access";
 import { logActivity } from "../lib/activity";
 import { all, first, insert } from "../lib/db";
 import { guessMime, processDocument } from "../lib/documents";
@@ -13,28 +13,34 @@ import {
   buildingSchema,
   createBuilding,
   createFloor,
+  createPart,
   createProperty,
   createRoom,
-  deleteSql,
+  deletePlace,
   floorSchema,
   getBuilding,
   getFloor,
+  getPart,
   getPlaceImageKey,
   getProperty,
   getRoom,
   getTree,
-  imageKeysToRemove,
+  listParts,
   listProperties,
+  partLabel,
+  partPatchSchema,
+  partSchema,
   propertySchema,
   roomSchema,
   setPlaceImage,
   updateBuilding,
   updateFloor,
+  updatePart,
   updateProperty,
   updateRoom,
 } from "../services/portfolio";
 import { propertyMap } from "../services/map";
-import { clearLeasesForPlace } from "../services/desk";
+import { folderDocuments, setShareLink, shareBuildingParts, shareInputSchema, shareSummary } from "../services/sharing";
 
 export const portfolio = new Hono<AppEnv>();
 
@@ -362,6 +368,56 @@ async function applyFloorplan(
   return { floorsCreated, roomsCreated, modelId, layout: null as "plan" | "rekke" | null };
 }
 
+// Seksjoner og enheter
+portfolio.get("/parts/:id", async (c) => c.json(await getPart(c.env, c.get("orgId"), c.req.param("id"))));
+portfolio.post("/parts", async (c) => {
+  const s = await createPart(c.env, c.get("orgId"), await body(c, partSchema));
+  await logActivity(c.env, { orgId: c.get("orgId"), actor: actor(c), action: "part.created", entityType: "part", entityId: s.id, summary: `Opprettet ${s.kind.toLowerCase()} ${partLabel(s)}` });
+  return c.json(s, 201);
+});
+portfolio.patch("/parts/:id", async (c) => {
+  const s = await updatePart(c.env, c.get("orgId"), c.req.param("id"), await body(c, partPatchSchema));
+  await logActivity(c.env, { orgId: c.get("orgId"), actor: actor(c), action: "part.updated", entityType: "part", entityId: s.id, summary: `Endret ${partLabel(s)}` });
+  return c.json(s);
+});
+
+/** Det mottakeren av mappelenken ser */
+portfolio.get("/parts/:id/folder", async (c) => {
+  const orgId = c.get("orgId");
+  const p = await getPart(c.env, orgId, c.req.param("id"));
+  const docs = await folderDocuments(c.env, orgId, p);
+  return c.json(docs.map(({ row, group, place }) => ({ id: row.id, title: row.title, kind: row.kind, created_at: row.created_at, group, place })));
+});
+
+portfolio.post("/parts/:id/share", async (c) => {
+  const orgId = c.get("orgId");
+  const input = await body(c, shareInputSchema);
+  const p = await getPart(c.env, orgId, c.req.param("id"));
+  assertCanEdit({ building_id: p.building_id });
+  // Mappen tar med fellesdokumenter fra eiendommen, som brukere med tilgang til bare bygget ikke ser
+  assertFullScope("Å dele mapper");
+  const res = await setShareLink(c.env, "building_parts", orgId, p.id, input);
+  const summary = shareSummary(res, `mappen til ${partLabel(p)}`);
+  if (summary) await logActivity(c.env, { orgId, actor: actor(c), action: "part.shared", entityType: "part", entityId: p.id, summary });
+  return c.json({ share_mode: res.share_mode, share_token: res.share_token });
+});
+
+/** Deler mappene til alle seksjonene i bygget, til en liste for utsending */
+portfolio.post("/buildings/:id/share-parts", async (c) => {
+  const orgId = c.get("orgId");
+  const { mode } = await body(c, z.object({ mode: z.enum(["login", "link"]) }));
+  const b = await first<{ id: string; name: string }>(c.env.DB, `SELECT id, name FROM buildings WHERE id = ? AND org_id = ?`, c.req.param("id"), orgId);
+  if (!b || !sees({ building_id: b.id })) throw notFound("Bygget");
+  assertCanEdit({ building_id: b.id });
+  assertFullScope("Å dele mapper");
+  const count = await shareBuildingParts(c.env, orgId, b.id, mode);
+  if (count) {
+    const who = mode === "login" ? "innloggede" : "alle som har lenken";
+    await logActivity(c.env, { orgId, actor: actor(c), action: "part.shared", entityType: "building", entityId: b.id, summary: `Delte mappene til ${count} seksjoner i ${b.name} med ${who}` });
+  }
+  return c.json(await listParts(c.env, orgId, { building_id: b.id }));
+});
+
 // Etasjer
 portfolio.get("/floors/:id", async (c) => c.json(await getFloor(c.env, c.get("orgId"), c.req.param("id"))));
 portfolio.post("/floors", async (c) => c.json(await createFloor(c.env, c.get("orgId"), await body(c, floorSchema)), 201));
@@ -375,16 +431,12 @@ portfolio.post("/rooms", async (c) => c.json(await createRoom(c.env, c.get("orgI
 portfolio.patch("/rooms/:id", async (c) => c.json(await updateRoom(c.env, c.get("orgId"), c.req.param("id"), await body(c, roomSchema.partial()))));
 
 // Sletting
-for (const kind of ["property", "building", "floor", "room"] as const) {
-  const path = { property: "properties", building: "buildings", floor: "floors", room: "rooms" }[kind];
+for (const kind of ["property", "building", "part", "floor", "room"] as const) {
+  const path = { property: "properties", building: "buildings", part: "parts", floor: "floors", room: "rooms" }[kind];
   portfolio.delete(`/${path}/:id`, async (c) => {
     const id = c.req.param("id");
     const orgId = c.get("orgId");
-    await assertCanEditEntity(c.env, orgId, kind, id, "Ressursen");
-    if (kind === "property" || kind === "building") await clearLeasesForPlace(c.env, orgId, kind, id);
-    const keys = await imageKeysToRemove(c.env, orgId, kind, id);
-    const res = await c.env.DB.prepare(deleteSql[kind]!).bind(id, orgId).run();
-    if (!res.meta.changes) throw notFound();
+    const keys = await deletePlace(c.env, orgId, kind, id);
     if (keys.length) c.executionCtx.waitUntil(Promise.all(keys.map((key) => c.env.FILES.delete(key))));
     await logActivity(c.env, { orgId, actor: actor(c), action: `${kind}.deleted`, entityType: kind, entityId: id });
     return c.json({ ok: true });

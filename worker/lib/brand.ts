@@ -20,23 +20,34 @@ export function productOfApp(appUrl: string | undefined): "leie" | "plank" {
   }
 }
 
+/**
+ * Domenene innloggingslenker kan peke til. X-Forwarded-Host kan settes av hvem som helst,
+ * så den godtas bare for disse, ellers kunne en angriper fått ekte innloggingslenker til eget domene.
+ */
+const LINK_HOSTS = new Set(["plank.vixon.no", "mappa.vixon.no", "leie.vixon.no", "mappa.laft.io", "mappa2.laft.io", "sameie.laft.io"]);
+
 export function publicOrigin(c: Context<AppEnv>): string {
   const url = new URL(c.req.url);
   const brand = brandFromHost(url.hostname);
   if (brand.id !== "plank") return `${url.protocol}//${url.host}`;
-  const forwarded = c.req.header("x-forwarded-host");
+  const forwarded = c.req.header("x-forwarded-host")?.trim().toLowerCase();
   if (forwarded && brandFromHost(forwarded).id !== "plank") {
-    const proto = c.req.header("x-forwarded-proto") || url.protocol.replace(":", "");
-    return `${proto}://${forwarded}`;
+    if (LINK_HOSTS.has(forwarded)) return `https://${forwarded}`;
+    if (c.env.DEV_MODE === "true" && /^[a-z0-9.-]+\.localhost(:\d+)?$/.test(forwarded)) return `http://${forwarded}`;
   }
   return (c.env.APP_URL || `${url.protocol}//${url.host}`).replace(/\/$/, "");
 }
 
 /** E-postlenker må åpne samme vert som innloggingen. Økten gjelder ikke på tvers av domener. */
 export function brandOrigin(env: Env, brandId: string | null | undefined): string {
-  if (brandId === "naeringsmappa") return "https://mappa2.laft.io";
+  if (brandId === "naeringsmappa") return "https://mappa.laft.io";
   if (brandId === "sameie") return "https://sameie.laft.io";
   return (env.APP_URL || "").replace(/\/$/, "");
+}
+
+/** Merkevaren til en organisasjon (orgs.brand). Bare LAFT-organisasjoner har egen. */
+export function brandById(id: string | null | undefined): Brand {
+  return id === "naeringsmappa" || id === "sameie" ? BRANDS[id] : BRANDS.plank;
 }
 
 export function emailFrom(env: Env, brand: Brand): string {

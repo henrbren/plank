@@ -5,7 +5,7 @@ import { Building2, Check, FileText, FolderTree, RefreshCw } from "lucide-react"
 import type { BmBuilding, BmDocument, BmEstate, BmTree } from "@shared/types";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery } from "@/lib/app";
 import { api } from "@/lib/api";
-import { formatArea, formatDateTime, formatOrgNr } from "@/lib/format";
+import { boenhetLabel, formatArea, formatDateTime, formatOrgNr } from "@/lib/format";
 import { Badge, Button, EmptyState, ErrorState, Field, Input, Loading, PageHeader, Stat, Tabs, useConfirm, useToast } from "@/components/ui";
 
 type Tab = "overview" | "buildings" | "documents";
@@ -32,7 +32,7 @@ function phaseLabel(tree: BmTree): string {
   if (tree.status === "ready") return "Klar til å ta inn";
   if (tree.status === "error") return tree.error || "Hentingen stoppet. Trykk Oppdater for å fortsette.";
   if (tree.phase === "buildings") return "Henter bygg …";
-  if (tree.phase === "properties") return "Henter leiligheter …";
+  if (tree.phase === "properties") return "Henter boenheter …";
   if (tree.phase === "documents") return "Henter dokumentlister …";
   return "Henter fra Boligmappa …";
 }
@@ -316,7 +316,11 @@ function Buildings({ tree, refreshTree }: { tree: BmTree; refreshTree: () => Pro
     return tree.estates
       .map((estate) => ({
         ...estate,
-        buildings: estate.buildings.filter((b) => `${estate.name} ${b.name} ${b.buildingNumber ?? ""}`.toLowerCase().includes(needle)),
+        buildings: estate.buildings.filter((b) =>
+          `${estate.name} ${b.name} ${b.buildingNumber ?? ""} ${b.unitNumber ?? ""} ${b.units.map((u) => `${u.unitNumber ?? ""} ${u.name} ${u.address ?? ""}`).join(" ")}`
+            .toLowerCase()
+            .includes(needle),
+        ),
       }))
       .filter((estate) => estate.buildings.length > 0 || estate.name.toLowerCase().includes(needle));
   }, [tree.estates, filter]);
@@ -390,7 +394,7 @@ function Buildings({ tree, refreshTree }: { tree: BmTree; refreshTree: () => Pro
   return (
     <div>
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
-        <Input value={filter} placeholder="Filtrer på adresse eller bygg" onChange={(e) => setFilter(e.target.value)} className="sm:max-w-xs" />
+        <Input value={filter} placeholder="Filtrer på adresse, bygg eller boenhet" onChange={(e) => setFilter(e.target.value)} className="sm:max-w-xs" />
         <div className="flex-1" />
         {isAdmin && (
           <Button variant="primary" disabled={picked.size === 0} loading={busy} onClick={() => void runImport()}>
@@ -434,7 +438,7 @@ function Buildings({ tree, refreshTree }: { tree: BmTree; refreshTree: () => Pro
                     {estate.gnr ? ` · gnr. ${estate.gnr}/bnr. ${estate.bnr ?? "–"}` : ""}
                   </div>
                   <div className="mt-1 text-[12.5px] text-ink-2">
-                    {estate.buildings.length} bygg · {estate.documents} dokumenter
+                    {estateSummary(estate)} · {estate.documents} dokumenter
                     {estate.importedPropertyId ? (
                       <span className="ml-2 text-accent">I Plank</span>
                     ) : (
@@ -461,8 +465,18 @@ function Buildings({ tree, refreshTree }: { tree: BmTree; refreshTree: () => Pro
   );
 }
 
+function estateSummary(estate: BmEstate): string {
+  const boenheter = estate.buildings.reduce((sum, building) => sum + (building.units.length || (building.unitNumber || building.buildingType === "Boenhet" ? 1 : 0)), 0);
+  const bygg = estate.buildings.filter((building) => building.buildingType !== "Boenhet" && !building.unitNumber).length;
+  return [bygg ? `${bygg} bygg` : "", boenheter ? (boenheter === 1 ? "1 boenhet" : `${boenheter} boenheter`) : ""]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function BuildingRow({ building, picked, onToggle }: { building: BmBuilding; picked: boolean; onToggle: () => void }) {
   const { orgId, isAdmin } = useOrg();
+  const title = building.unitNumber ? boenhetLabel(building.unitNumber, building.name) : building.name;
+  const shownUnits = building.units.slice(0, 8);
   return (
     <li className="flex items-start gap-2">
       {isAdmin && !building.importedBuildingId && (
@@ -478,18 +492,36 @@ function BuildingRow({ building, picked, onToggle }: { building: BmBuilding; pic
       <span className="min-w-0">
         {building.importedBuildingId ? (
           <Link to={`/o/${orgId}/buildings/${building.importedBuildingId}`} className="font-medium hover:underline">
-            {building.name}
+            {title}
           </Link>
         ) : (
-          <span className="font-medium">{building.name}</span>
+          <span className="font-medium">{title}</span>
         )}
         <span className="text-muted">
           {" "}
           ·{" "}
-          {[building.buildingType, building.buildingNumber && `nr. ${building.buildingNumber}`, building.area ? formatArea(building.area) : null, `${building.documentCount} dokumenter`]
+          {[
+            building.buildingType === "Boenhet" ? null : building.buildingType,
+            building.buildingNumber && `nr. ${building.buildingNumber}`,
+            building.area ? formatArea(building.area) : null,
+            building.units.length ? (building.units.length === 1 ? "1 boenhet" : `${building.units.length} boenheter`) : null,
+            `${building.documentCount} dokumenter`,
+          ]
             .filter(Boolean)
             .join(" · ")}
         </span>
+        {shownUnits.length > 0 && (
+          <ul className="mt-1 space-y-0.5">
+            {shownUnits.map((unit) => (
+              <li key={unit.bmn}>
+                {boenhetLabel(unit.unitNumber, unit.name)}
+                {unit.address && unit.address !== unit.name ? <span className="text-muted"> · {unit.address}</span> : null}
+                {unit.documentCount > 0 ? <span className="text-muted"> · {unit.documentCount} dokumenter</span> : null}
+              </li>
+            ))}
+            {building.units.length > shownUnits.length && <li className="text-muted">og {building.units.length - shownUnits.length} boenheter til</li>}
+          </ul>
+        )}
       </span>
     </li>
   );

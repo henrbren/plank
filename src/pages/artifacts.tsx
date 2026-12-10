@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { Check, Code, Ellipsis, History, LayoutDashboard, Link2, Maximize2, Minimize2, PanelLeft, PanelLeftClose, Pin, PinOff, Plus, Share2, Sparkles, Trash2, TriangleAlert } from "lucide-react";
-import type { Agent, Artifact, ArtifactShareMode, ArtifactVersion } from "@shared/types";
+import { Code, Ellipsis, History, LayoutDashboard, MapPin, Maximize2, Minimize2, PanelLeft, PanelLeftClose, Pin, PinOff, Plus, Share2, Sparkles, Trash2, TriangleAlert } from "lucide-react";
+import type { Agent, Artifact, ArtifactVersion } from "@shared/types";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { formatDateTime, timeAgo } from "@/lib/format";
 import { Badge, Button, EmptyState, ErrorState, Field, IconButton, Input, Loading, Menu, MenuItem, Modal, PageHeader, Textarea, cn, useConfirm, useToast } from "@/components/ui";
 import { ArtifactFrame } from "@/features/artifacts/ArtifactFrame";
+import { PlacePickerModal, placeOf, placePath } from "@/features/places/PlacePages";
+import { ShareModal, shareUrl } from "@/features/share/ShareModal";
 
 export function ArtifactsPage() {
   const { orgId } = useOrg();
@@ -53,7 +55,7 @@ export function ArtifactsPage() {
                 <div className="mt-0.5 line-clamp-2 flex-1 text-[12.5px] text-muted">{a.description ?? "–"}</div>
                 <div className="mt-3 flex items-center gap-2 text-[12px] text-muted">
                   <Badge>v{a.current_version}</Badge>
-                  {a.building_name && <span className="truncate">{a.building_name}</span>}
+                  {a.place_label && <span className="truncate">{a.place_label}</span>}
                   <span className="ml-auto shrink-0">{timeAgo(a.updated_at)}</span>
                 </div>
               </div>
@@ -137,6 +139,7 @@ export function ArtifactPage() {
   const [full, setFull] = useState(false);
   const [code, setCode] = useState(false);
   const [share, setShare] = useState(false);
+  const [placing, setPlacing] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const onRuntimeError = useCallback((m: string) => setRuntimeError(m), []);
 
@@ -150,6 +153,7 @@ export function ArtifactPage() {
   if (meta.error) return <ErrorState error={meta.error} />;
   const a = meta.data!;
   const isOld = shownVersion !== a.current_version;
+  const place = placeOf(a);
 
   const remove = async () => {
     if (!(await confirm({ title: "Slette siden?", message: `«${a.title}» og alle versjoner slettes.`, confirm: "Slett", danger: true }))) return;
@@ -165,11 +169,11 @@ export function ArtifactPage() {
             <Link to={`/o/${orgId}/artifacts`} className="hover:text-ink">
               Sider
             </Link>
-            {a.building_name && (
+            {place && a.place_label && (
               <>
                 <span>/</span>
-                <Link to={`/o/${orgId}/buildings/${a.building_id}`} className="hover:text-ink">
-                  {a.building_name}
+                <Link to={placePath(orgId, place)} className="truncate hover:text-ink">
+                  {a.place_label}
                 </Link>
               </>
             )}
@@ -239,6 +243,11 @@ export function ArtifactPage() {
               <MenuItem icon={<Code className="size-4" />} onClick={() => (close(), setCode(true))}>
                 Rediger HTML
               </MenuItem>
+              {canEdit && (
+                <MenuItem icon={<MapPin className="size-4" />} onClick={() => (close(), setPlacing(true))}>
+                  {place ? "Endre sted" : "Knytt til sted"}
+                </MenuItem>
+              )}
               <MenuItem icon={a.pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />} onClick={async () => (close(), await call(`/artifacts/${a.id}`, { method: "PATCH", body: { pinned: !a.pinned } }))}>
                 {a.pinned ? "Løsne fra oversikten" : "Fest på oversikten"}
               </MenuItem>
@@ -272,6 +281,9 @@ export function ArtifactPage() {
             artifactId={a.id}
             buildingId={a.building_id}
             propertyId={a.property_id}
+            partId={a.part_id}
+            floorId={a.floor_id}
+            roomId={a.room_id}
             orgName={org.name}
             orgId={orgId}
             onRuntimeError={onRuntimeError}
@@ -281,7 +293,8 @@ export function ArtifactPage() {
         )}
       </div>
       <CodeModal open={code} onClose={() => setCode(false)} artifactId={a.id} html={html.data?.html ?? ""} />
-      {share && <ShareModal artifact={a} onClose={() => setShare(false)} />}
+      {share && <ArtifactShareModal artifact={a} onClose={() => setShare(false)} />}
+      <PlacePickerModal artifact={a} open={placing} onClose={() => setPlacing(false)} />
       {dialog}
     </div>
   );
@@ -328,104 +341,18 @@ function CodeModal({ open, onClose, artifactId, html }: { open: boolean; onClose
   );
 }
 
-const SHARE_CHOICES: { id: ArtifactShareMode; title: string; body: string }[] = [
-  { id: "off", title: "Ikke delt", body: "Bare folk i organisasjonen, inne i Plank." },
-  { id: "login", title: "Innloggede", body: "Alle med en Plank-konto og lenken. De ser bare denne siden." },
-  { id: "link", title: "Alle med lenken", body: "Ingen innlogging. De ser bare denne siden." },
-];
-
-function ShareModal({ artifact, onClose }: { artifact: Artifact; onClose: () => void }) {
+function ArtifactShareModal({ artifact, onClose }: { artifact: Artifact; onClose: () => void }) {
   const call = useOrgApi();
-  const toast = useToast();
-  const { confirm, dialog } = useConfirm();
-  const [busy, setBusy] = useState(false);
-  const mode = artifact.share_mode ?? "off";
-  const url = artifact.share_token ? `${window.location.origin}/s/${artifact.share_token}` : "";
-
-  const save = async (body: { share_mode?: ArtifactShareMode; share_rotate?: boolean }) => {
-    setBusy(true);
-    try {
-      await call(`/artifacts/${artifact.id}`, { method: "PATCH", body });
-      return true;
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Kunne ikke lagre delingen", "bad");
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <Modal
-      open
-      onClose={onClose}
-      size="sm"
+    <ShareModal
       title="Del siden"
-      footer={
-        <Button variant="ghost" onClick={onClose}>
-          Lukk
-        </Button>
-      }
-    >
-      <div className="flex flex-col gap-2">
-        {SHARE_CHOICES.map((choice) => (
-          <button
-            key={choice.id}
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              if (choice.id !== mode) void save({ share_mode: choice.id });
-            }}
-            className={cn(
-              "relative rounded-xl border p-3 pr-9 text-left transition-colors disabled:opacity-60",
-              mode === choice.id ? "border-accent bg-accent-soft/50 ring-2 ring-accent/15" : "border-line bg-panel hover:border-line-strong",
-            )}
-          >
-            <span className="block text-[13.5px] font-semibold">{choice.title}</span>
-            <span className="mt-0.5 block text-[12.5px] leading-snug text-ink-2">{choice.body}</span>
-            {mode === choice.id && <Check className="absolute top-3 right-3 size-4 text-accent" />}
-          </button>
-        ))}
-      </div>
-      <p className="mt-3 text-[12.5px] leading-relaxed text-muted">
-        De som åpner lenken ser bare denne siden, og kan ikke endre noe. Dataene siden henter, følger med.
-      </p>
-      {mode !== "off" && url && (
-        <div className="mt-3 flex flex-col gap-2">
-          <Field label="Lenke">
-            <Input readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
-          </Field>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              icon={<Link2 className="size-3.5" />}
-              onClick={() => {
-                void navigator.clipboard.writeText(url).then(
-                  () => toast("Lenken er kopiert", "ok"),
-                  () => toast("Kopier lenken fra feltet", "bad"),
-                );
-              }}
-            >
-              Kopier lenke
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                void (async () => {
-                  const ok = await confirm({ title: "Ny lenke?", message: "Den gamle lenken slutter å virke.", confirm: "Erstatt lenken" });
-                  if (!ok) return;
-                  if (await save({ share_rotate: true })) toast("Ny lenke er klar", "ok");
-                })();
-              }}
-            >
-              Ny lenke
-            </Button>
-          </div>
-        </div>
-      )}
-      {dialog}
-    </Modal>
+      mode={artifact.share_mode ?? "off"}
+      url={shareUrl("s", artifact.share_token)}
+      onClose={onClose}
+      save={async ({ mode, rotate }) => {
+        await call(`/artifacts/${artifact.id}`, { method: "PATCH", body: { share_mode: mode, share_rotate: rotate } });
+      }}
+      note="De som åpner lenken ser bare denne siden, og kan ikke endre noe. Dataene siden henter, følger med."
+    />
   );
 }

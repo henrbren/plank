@@ -178,6 +178,9 @@ export function ArtifactFrame({
   artifactId,
   buildingId,
   propertyId,
+  partId,
+  floorId,
+  roomId,
   orgName,
   orgId,
   shareToken,
@@ -188,6 +191,9 @@ export function ArtifactFrame({
   artifactId: string;
   buildingId?: string | null;
   propertyId?: string | null;
+  partId?: string | null;
+  floorId?: string | null;
+  roomId?: string | null;
   orgName: string;
   /** Satt i organisasjonen. Uten denne er siden skrivebeskyttet. */
   orgId?: string;
@@ -220,8 +226,18 @@ export function ArtifactFrame({
   };
 
   const context = useMemo(
-    () => ({ orgName, artifactId, buildingId: buildingId ?? null, propertyId: propertyId ?? null, theme, ...(shareToken ? { shared: true } : {}) }),
-    [orgName, artifactId, buildingId, propertyId, theme, shareToken],
+    () => ({
+      orgName,
+      artifactId,
+      buildingId: buildingId ?? null,
+      propertyId: propertyId ?? null,
+      partId: partId ?? null,
+      floorId: floorId ?? null,
+      roomId: roomId ?? null,
+      theme,
+      ...(shareToken ? { shared: true } : {}),
+    }),
+    [orgName, artifactId, buildingId, propertyId, partId, floorId, roomId, theme, shareToken],
   );
   // srcdoc bygges bare når HTML endres (ikke ved temabytte – det sendes som melding)
   const srcDoc = useMemo(() => buildSrcDoc(html, window.location.origin, context), [html]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -241,14 +257,18 @@ export function ArtifactFrame({
           return api(`${base}/portfolio/properties`);
         case "buildings.get":
           return api(`${base}/portfolio/buildings/${encodeURIComponent(String(p.id ?? ""))}`);
+        case "parts.get":
+          return api(`${base}/portfolio/parts/${encodeURIComponent(String(p.id ?? ""))}`);
         case "components.list":
-          return api(`${base}/components?${pick(p, ["building_id", "floor_id", "room_id", "ns3451", "q", "service_due_before", "property_id"])}`);
+          return api(`${base}/components?${pick(p, ["building_id", "part_id", "floor_id", "room_id", "ns3451", "q", "service_due_before", "property_id"])}`);
         case "tasks.list":
-          return api(`${base}/tasks?${pick(p, ["status", "type", "building_id", "property_id", "component_id", "due_before", "q"])}`);
+          return api(`${base}/tasks?${pick(p, ["status", "type", "building_id", "property_id", "part_id", "room_id", "component_id", "due_before", "q"])}`);
         case "documents.list":
-          return api(`${base}/documents?${pick(p, ["building_id", "property_id", "kind", "component_id", "q"])}`);
+          return api(`${base}/documents?${pick(p, ["building_id", "property_id", "part_id", "kind", "component_id", "tag", "q"])}`);
         case "documents.search":
-          return api(`${base}/documents/search?${pick(p, ["q", "building_id"])}`);
+          return api(`${base}/documents/search?${pick(p, ["q", "building_id", "tag"])}`);
+        case "documents.tags":
+          return api(`${base}/document-tags`);
         case "documents.texts":
           return api(`${base}/documents/texts`);
         case "ifc.models":

@@ -15,13 +15,13 @@ export async function seedDesk(env: Env, orgId: string, links: DeskLinks = {}): 
 
   const t = now();
   const today = todayIso();
+  const base = { org_id: orgId, created_at: t, updated_at: t, sample: 1 };
   const day = (n: number) => {
     const d = new Date(`${today}T00:00:00Z`);
     d.setUTCDate(d.getUTCDate() + n);
     return d.toISOString().slice(0, 10);
   };
   const stmts: D1PreparedStatement[] = [];
-  const base = { org_id: orgId, created_at: t, updated_at: t };
   const kontor = "Sagbruksveien 4";
   const boligAdr = "Elvebakken 10";
 

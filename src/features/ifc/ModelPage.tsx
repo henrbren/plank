@@ -8,6 +8,30 @@ import { Badge, Button, Checkbox, ErrorState, IconButton, Loading, useConfirm, u
 import { ComponentFormModal } from "@/components/forms";
 import { IfcViewer, type SelectedElement } from "./viewer";
 
+interface IfcImportResult {
+  elements: number;
+  floors_matched: number;
+  floors_created: number;
+  floors_merged: number;
+  rooms_created: number;
+  rooms_updated: number;
+  rooms_removed: number;
+  parts_linked: number;
+}
+
+function importSummary(r: IfcImportResult): string {
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const bits = [
+    r.floors_matched > 0 && `${plural(r.floors_matched, "etasje", "etasjer")} kjent igjen`,
+    r.floors_created > 0 && `${plural(r.floors_created, "ny etasje", "nye etasjer")}`,
+    r.floors_merged > 0 && `${plural(r.floors_merged, "dobbel etasje", "doble etasjer")} slått sammen`,
+    r.parts_linked > 0 && `${plural(r.parts_linked, "seksjon", "seksjoner")} koblet`,
+    r.rooms_created > 0 && `${plural(r.rooms_created, "nytt rom", "nye rom")}`,
+    r.rooms_removed > 0 && `${plural(r.rooms_removed, "overflødig rom", "overflødige rom")} fjernet`,
+  ].filter(Boolean);
+  return `Indekserte ${r.elements} elementer${bits.length ? ` · ${bits.join(" · ")}` : ""}`;
+}
+
 export default function ModelPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -100,16 +124,21 @@ export default function ModelPage() {
     try {
       const st = await v.getStoreys();
       const elements = v.getElements();
-      const res = await call<{ elements: number; floors_created: number; rooms_created: number; rooms_updated: number }>("/ifc/import", {
+      const res = await call<IfcImportResult>("/ifc/import", {
         body: {
           document_id: id,
           schema: v.schema,
-          storeys: st.map((s) => ({ guid: s.guid, name: s.name, elevation: s.elevation, spaces: s.spaces.map((sp) => ({ guid: sp.guid, name: sp.name, long_name: sp.long_name, area: sp.area })) })),
+          storeys: st.map((s) => ({
+            guid: s.guid,
+            name: s.name,
+            elevation: s.elevation,
+            spaces: s.spaces.map((sp) => ({ guid: sp.guid, name: sp.name, long_name: sp.long_name, area: sp.area, within: sp.within })),
+          })),
           elements: elements.slice(0, 30000),
           create_locations: createLocations && Boolean(doc.data?.building_id),
         },
       });
-      toast(`Indekserte ${res.elements} elementer${res.floors_created || res.rooms_created ? ` · ${res.floors_created} etasjer og ${res.rooms_created} rom opprettet` : ""}`, "ok");
+      toast(importSummary(res), "ok");
     } catch (err) {
       toast(err instanceof Error ? err.message : "Import feilet", "bad");
     } finally {
@@ -185,7 +214,7 @@ export default function ModelPage() {
               )}
               {d.building_id && (
                 <div className="-mx-2 mt-1">
-                  <Checkbox checked={createLocations} onChange={setCreateLocations} label="Importer etasjer og rom" description={`Opprettes i «${d.building_name}» (matches på GUID)`} />
+                  <Checkbox checked={createLocations} onChange={setCreateLocations} label="Importer etasjer og rom" description={`Kobles til etasjer og seksjoner som finnes i «${d.building_name}», resten opprettes`} />
                 </div>
               )}
               <Button size="sm" variant={summary.data ? "secondary" : "accent"} className="mt-2 w-full" loading={importing} disabled={!ready} onClick={runImport}>

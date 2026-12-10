@@ -2,14 +2,16 @@ import type { Env, SessionUser } from "../env";
 import { all, first } from "../lib/db";
 import { escapeHtml, newId, now } from "../lib/util";
 import { logActivity } from "../lib/activity";
-import { brregRoles, nameMatches, type BrregCompany } from "../lib/brreg";
-import { enqueueKommune, fetchAccessDecision, grantedBuildingCount, msBase, sendAccessRequest } from "../lib/boligmappaMs";
+import { isPlatformAdmin } from "../lib/billing";
+import { brregRoles, municipalEmailDomain, nameMatches, type BrregCompany } from "../lib/brreg";
+import { fetchAccessDecision, grantedBuildingCount, msBase, sendAccessRequest } from "../lib/boligmappaMs";
 import { boligmappaConfigured, connectBoligmappa, setBoligmappaNotify, startBoligmappaTransfer } from "../lib/boligmappa";
 import { emailConfigured, emailLayout, sendEmail } from "../lib/email";
 import { emailFrom } from "../lib/brand";
 import { createOrg } from "../routes/orgs";
 import { createLoginLink, INVITE_TTL_MS } from "../routes/auth";
 import { grantAgents } from "./laft";
+import { joinByOrgNr } from "./legacy";
 import { accessConsentText } from "../../shared/access";
 import { BRANDS, type Brand, type BrandId } from "../../shared/brand";
 
@@ -72,16 +74,8 @@ async function accessContext(env: Env, orgNr: string, name: string): Promise<Acc
   };
 }
 
-/** Bedrifter til Tilgangsforespørsler, kommuner til lead-køen. Kaster ikke; cron prøver igjen. */
+/** Alle til Tilgangsforespørsler i boligmappa-ms. Kaster ikke; cron prøver igjen. */
 async function deliver(env: Env, row: AccessRequestRow): Promise<boolean> {
-  if (row.kind === "kommune") {
-    const company: BrregCompany = { orgNr: row.org_nr, name: row.org_name ?? row.org_nr, orgForm: row.org_form, orgFormKode: null, municipal: true };
-    const ok = await enqueueKommune(env, company, { email: row.email, name: row.name }, row.consent_text);
-    await env.DB.prepare(`UPDATE access_requests SET ms_synced_at = ?, ms_error = ?, ms_attempts = ms_attempts + 1 WHERE id = ?`)
-      .bind(ok ? now() : null, ok ? null : "Fikk ikke lagt kommunen i lead-køen", row.id)
-      .run();
-    return ok;
-  }
   if (!row.context) {
     row.context = JSON.stringify(await accessContext(env, row.org_nr, row.name));
     await env.DB.prepare(`UPDATE access_requests SET context = ? WHERE id = ?`).bind(row.context, row.id).run();
@@ -115,16 +109,14 @@ async function deliver(env: Env, row: AccessRequestRow): Promise<boolean> {
 async function notifyStaff(env: Env, row: AccessRequestRow, brand: Brand): Promise<void> {
   const staff = staffEmails(env);
   if (!staff.length || !emailConfigured(env)) return;
-  const where =
-    row.kind === "kommune"
-      ? "Kommunen ligger i lead-køen i boligmappa-ms-admin."
-      : `Godkjenn eller avslå i boligmappa-ms-admin: ${msBase(env)}/admin/access-requests.html`;
+  const where = `Godkjenn eller avslå i boligmappa-ms-admin: ${msBase(env)}/admin/access-requests.html`;
+  const how = row.kind === "kommune" ? ", uten e-post på kommunens eget domene" : ", uten Vipps";
   await sendEmail(env, {
     to: staff,
     from: emailFrom(env, brand),
     subject: `Tilgangsforespørsel: ${row.org_name ?? row.org_nr}`,
-    html: `<p>${escapeHtml(row.name)} (${escapeHtml(row.email)}) ber om tilgang til <b>${escapeHtml(row.org_name ?? row.org_nr)}</b> (${row.org_nr}) i ${escapeHtml(brand.name)}, uten Vipps.</p><p>${escapeHtml(where)}</p>`,
-    text: `${row.name} (${row.email}) ber om tilgang til ${row.org_name ?? row.org_nr} (${row.org_nr}) i ${brand.name}, uten Vipps.\n\n${where}`,
+    html: `<p>${escapeHtml(row.name)} (${escapeHtml(row.email)}) ber om tilgang til <b>${escapeHtml(row.org_name ?? row.org_nr)}</b> (${row.org_nr}) i ${escapeHtml(brand.name)}${how}.</p><p>${escapeHtml(where)}</p>`,
+    text: `${row.name} (${row.email}) ber om tilgang til ${row.org_name ?? row.org_nr} (${row.org_nr}) i ${brand.name}${how}.\n\n${where}`,
   }).catch((err) => console.error("Kunne ikke varsle om tilgangsforespørsel", err));
 }
 
@@ -222,6 +214,40 @@ export interface AccessDecision {
   decidedBy: string | null;
 }
 
+/**
+ * Har brukeren vist at hen representerer virksomheten? Rolle i Brønnøysund (navnet fra Vipps), bekreftet e-post
+ * på kommunens domene, eller plattformadmin. Uten dette hentes ingen bygg eller dokumenter for org.nr-et.
+ * Returnerer en kort beskrivelse til aktivitetsloggen, eller null.
+ */
+export async function orgNrProof(env: Env, user: { id: string; email: string }, company: BrregCompany): Promise<string | null> {
+  if (isPlatformAdmin(env, user.email)) return "plattformadministrator";
+  const row = await first<{ vipps_name: string | null; email_verified_at: number | null }>(env.DB, `SELECT vipps_name, email_verified_at FROM users WHERE id = ?`, user.id);
+  if (company.municipal && row?.email_verified_at) {
+    const domain = municipalEmailDomain(user.email, company);
+    if (domain) return `e-post på ${domain}`;
+  }
+  const name = row?.vipps_name?.trim();
+  if (!name) return null;
+  const hit = (await brregRoles(company.orgNr).catch(() => [])).find((r) => nameMatches(name, r.name));
+  return hit ? `${hit.title} i Brønnøysund` : null;
+}
+
+/** Varsler plattformadmin når en kommune har kommet inn på egen hånd (e-post på kommunens domene eller rolle) */
+export async function notifyNewMunicipality(env: Env, brand: Brand, company: BrregCompany, user: SessionUser, orgId: string): Promise<void> {
+  const staff = staffEmails(env);
+  if (!staff.length || !emailConfigured(env)) return;
+  const who = user.name ? `${user.name} (${user.email})` : user.email;
+  const text = `${who} har startet ${brand.name} for ${company.name} (${company.orgNr}). Organisasjonen er ${orgId}.`;
+  await sendEmail(env, {
+    to: staff,
+    from: emailFrom(env, brand),
+    idempotencyKey: `new-municipality-${orgId}`,
+    subject: `Ny kommune: ${company.name}`,
+    html: `<p>${escapeHtml(text)}</p>`,
+    text,
+  }).catch((err) => console.error("Kunne ikke varsle om ny kommune", err));
+}
+
 /** Bruker finnes eller lages, får en organisasjon for org.nr-et og Boligmappa-henting satt i gang */
 async function provision(env: Env, row: AccessRequestRow, brand: Brand): Promise<string> {
   let user = await first<{ id: string; name: string | null }>(env.DB, `SELECT id, name FROM users WHERE email = ?`, row.email);
@@ -243,8 +269,17 @@ async function provision(env: Env, row: AccessRequestRow, brand: Brand): Promise
     return mine.id;
   }
 
+  // Finnes virksomheten eller kommunen fra før, skal den godkjente inn i den samme organisasjonen
+  const joined = await joinByOrgNr(env, { id: user.id, email: row.email, name: user.name }, row.org_nr, "brreg", { detail: "godkjent i Tilgangsforespørsler" });
+  if (joined) {
+    if (row.bm_notify === 1) await setBoligmappaNotify(env, joined.orgId, user.id, true);
+    return joined.orgId;
+  }
+
   const org = await createOrg(env, (row.org_name || row.org_nr).slice(0, 100), user.id);
-  await env.DB.prepare(`UPDATE orgs SET org_nr = ?, brand = ? WHERE id = ?`).bind(row.org_nr, brand.id, org.id).run();
+  await env.DB.prepare(`UPDATE orgs SET org_nr = ?, brand = ?, public_sector = ? WHERE id = ?`)
+    .bind(row.org_nr, brand.id, row.kind === "kommune" ? 1 : null, org.id)
+    .run();
   if (row.bm_notify === 1) await setBoligmappaNotify(env, org.id, user.id, true);
   if (boligmappaConfigured(env)) {
     try {
@@ -314,7 +349,6 @@ async function sendDecisionEmail(env: Env, row: AccessRequestRow, brand: Brand, 
 export async function decideAccessRequest(env: Env, id: string, decision: AccessDecision): Promise<{ status: string; orgId: string | null } | null> {
   const row = await first<AccessRequestRow>(env.DB, `SELECT * FROM access_requests WHERE id = ?`, id);
   if (!row) return null;
-  if (row.kind !== "org") return { status: row.status, orgId: row.org_id };
 
   const claimed = await env.DB.prepare(`UPDATE access_requests SET status = 'approving', decided_at = ? WHERE id = ? AND status = 'pending'`)
     .bind(now(), id)
@@ -374,7 +408,7 @@ export async function syncAccessRequests(env: Env): Promise<void> {
 
   const waiting = await all<AccessRequestRow>(
     env.DB,
-    `SELECT * FROM access_requests WHERE kind = 'org' AND status = 'pending' AND ms_synced_at IS NOT NULL AND ms_synced_at < ? ORDER BY created_at LIMIT 25`,
+    `SELECT * FROM access_requests WHERE status = 'pending' AND ms_synced_at IS NOT NULL AND ms_synced_at < ? ORDER BY created_at LIMIT 25`,
     t - 2 * 60 * 1000,
   );
   for (const row of waiting) {

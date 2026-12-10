@@ -1,0 +1,25 @@
+- generic [ref=f1e3]:
+  - generic [ref=f1e4]:
+    - generic [ref=f1e5]: Leie
+    - generic [ref=f1e12]:
+      - heading "Inn i Leie" [level=1] [ref=f1e13]
+      - paragraph [ref=f1e14]: Skriv e-posten. Du får en lenke, og utleie er klar.
+      - generic [ref=f1e15]:
+        - generic [ref=f1e16]: E-post
+        - textbox "E-post" [active] [ref=f1e17]:
+          - /placeholder: navn@firma.no
+      - button "Send innloggingslenke" [ref=f1e18]
+    - generic [ref=f1e21]: © 2026 Leie
+  - generic [ref=f1e25]:
+    - generic [ref=f1e26]: Utleie
+    - heading "Utleie for bolig og næring." [level=2] [ref=f1e27]
+    - paragraph [ref=f1e28]: Ledig, utløp, restanse og kø i samme liste. Sortert på frist, så på beløp. Agenten forklarer saken og skriver neste brev.
+    - generic [ref=f1e29]:
+      - generic [ref=f1e30]: Leie-assistent
+      - generic [ref=f1e35]: Hva tar jeg først i dag?
+      - generic [ref=f1e36]:
+        - generic [ref=f1e37]: Leser utleie
+        - generic [ref=f1e43]: Skriver neste brev
+        - generic [ref=f1e49]: Matcher et vedtak med en ledig bolig
+        - generic [ref=f1e54]: Sorterer på frist, så på beløp
+      - generic [ref=f1e59]: Utflyttingen denne uken ligger øverst. Under den kan restansen få en purring, og et vedtak kan matches mot en ledig bolig.

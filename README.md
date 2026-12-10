@@ -11,7 +11,7 @@ Kjører i sin helhet på Cloudflare: Workers, D1, R2, Workers AI og Cron Trigger
 | Område | Hva er på plass |
 |---|---|
 | **Portefølje** | Eiendom → bygg → etasje → rom, med gnr./bnr., bygningsnummer, BTA, romnummer og areal. Tre i sidepanelet. |
-| **Dokumenter** | Opplasting til R2, automatisk tekstuttrekk (Workers AI `toMarkdown` for PDF/Office/bilder, Claude som reserve), fulltekstsøk (SQLite FTS5) og auto-klassifisering (tittel, dokumenttype, NS 3451, sammendrag). Forhåndsvisning av PDF og bilder. |
+| **Dokumenter** | Utforsker med mapper (tags på tvers av bygg), steder og typer, rutenett/liste, søk i navn og innhold, flervalg, dra-og-slipp til mapper og opplasting ved å slippe filer. Opplasting til R2, automatisk tekstuttrekk (Workers AI `toMarkdown` for PDF/Office/bilder, Claude som reserve), fulltekstsøk (SQLite FTS5) og AI-lesing (tittel, dokumenttype, NS 3451, sammendrag, leverandør, garanti, service – og sortering i mapper). Dokumenter som ikke er lest, kan leses i bakgrunnen med ett klikk (AI-kø). AI kan foreslå mapper og finne dokumenter som passer i en mappe. Oversikt per utvalg og «Lag side med AI». |
 | **FDV-register** | Komponenter med NS 3451, TFM, produsent/modell, garanti, serviceintervall (neste service beregnes), tilstandsgrad (NS 3424) og IFC-GUID. |
 | **Oppgaver** | Vedlikehold, avvik, kontroller og dokumentasjonsmangler – opprettet av brukere eller agenter. |
 | **Agenter** | Konfigurerbare agenter: instrukser, modell (Claude Sonnet/Opus/Haiku/Fable), innsats, verktøytilganger, avgrensning til eiendom/bygg, tidsplan og e-postrapporter. Seks ferdige maler. Strømmende chat med verktøysteg, tankegang og lenker. |
@@ -94,8 +94,8 @@ Verktøy gis per gruppe (velges i agentinnstillingene):
 
 | Gruppe | Verktøy |
 |---|---|
-| Les dokumenter | `search_documents`, `read_document`, `list_documents` |
-| Klassifisere dokumenter | `update_document` |
+| Les dokumenter | `search_documents`, `read_document`, `list_documents`, `list_document_tags` |
+| Klassifisere og sortere dokumenter | `update_document`, `save_document_tag`, `tag_documents` |
 | Les / endre portefølje | `get_portfolio`, `get_location` / `create_location`, `update_location` |
 | Les / endre FDV-register | `list_components`, `get_component` / `save_component` |
 | Oppgaver og avvik | `list_tasks`, `create_task`, `update_task` |

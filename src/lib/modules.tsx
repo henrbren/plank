@@ -13,7 +13,7 @@ export function useLeaseModules() {
   const has = (module: OrgModule) => list.includes(module);
   return {
     lease,
-    /** Leie har pulten alltid. Plank får den når utleie er satt opp. */
+    /** Leie har utleie alltid. Plank får den når utleie er satt opp. */
     utleie: lease || has("utleie"),
     utleiePending: !lease && overview.isLoading,
     /** På Leie venter vi på oversikten, så FDV ikke blinker fram før vi vet hva som er satt opp. */
@@ -23,6 +23,8 @@ export function useLeaseModules() {
     dokumenter: !lease || has("dokumenter"),
     komponenter: !lease || has("komponenter"),
     sider: !lease || has("sider"),
+    /** Slås på av agenten. Byggene viser seksjoner som finnes uansett. */
+    seksjoner: has("seksjoner"),
   };
 }
 
@@ -55,6 +57,7 @@ const ASK: Record<OrgModule, string> = {
   komponenter: "Sett opp komponenter.",
   sider: "Sett opp sider.",
   utleie: "Sett opp utleie.",
+  seksjoner: "Sett opp seksjoner og enheter i byggene.",
 };
 
 /** På Leie vises FDV først når modulen er satt opp. På Plank vises utleie først da. */
@@ -62,7 +65,9 @@ export function ModuleGate({ module, children }: { module: OrgModule; children: 
   const mods = useLeaseModules();
   const { canEdit } = useOrg();
   const panel = useAgentPanel();
-  if (module === "utleie") {
+  if (module === "seksjoner") {
+    return children;
+  } else if (module === "utleie") {
     if (mods.utleie) return children;
     if (mods.utleiePending) return <Loading />;
   } else if (!mods.lease) {

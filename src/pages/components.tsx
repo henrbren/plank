@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { CalendarCheck, Ellipsis, Pencil, Plus, Search, Sparkles, Trash2, Upload, Wrench } from "lucide-react";
+import { CalendarCheck, Ellipsis, Pencil, Plus, QrCode, Search, Sparkles, Trash2, Upload, Wrench } from "lucide-react";
+import { QrModal } from "@/features/qr/QrModal";
 import type { Component, Document, Task, TreeProperty } from "@shared/types";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { formatDate } from "@/lib/format";
@@ -86,7 +87,7 @@ export function ComponentPage() {
   const { confirm, dialog } = useConfirm();
   const q = useOrgQuery<Component & { documents: Document[]; tasks: Task[] }>(`/components/${id}`);
   useSetFocus("component", id, q.data?.name);
-  const [modal, setModal] = useState<null | "edit" | "task" | "upload">(null);
+  const [modal, setModal] = useState<null | "edit" | "task" | "upload" | "qr">(null);
   const [openTask, setOpenTask] = useState<Task | null>(null);
 
   if (q.isLoading) return <Loading />;
@@ -132,6 +133,9 @@ export function ComponentPage() {
                     <MenuItem icon={<Upload className="size-4" />} onClick={() => (close(), setModal("upload"))}>
                       Last opp dokumentasjon
                     </MenuItem>
+                    <MenuItem icon={<QrCode className="size-4" />} onClick={() => (close(), setModal("qr"))}>
+                      QR-merke
+                    </MenuItem>
                     <MenuItem danger icon={<Trash2 className="size-4" />} onClick={() => (close(), remove())}>
                       Slett
                     </MenuItem>
@@ -165,7 +169,7 @@ export function ComponentPage() {
               )}
             </div>
             {c.documents.length ? (
-              <DocumentTable documents={c.documents} showLocation={false} />
+              <DocumentTable documents={c.documents} showLocation={false} place={{ query: `component_id=${c.id}`, name: c.name }} />
             ) : (
               <EmptyState title="Ingen dokumentasjon knyttet til komponenten" description="Last opp produktdatablad og bruks- og vedlikeholdsanvisning." />
             )}
@@ -216,6 +220,7 @@ export function ComponentPage() {
       <ComponentFormModal open={modal === "edit"} onClose={() => setModal(null)} component={c} />
       <TaskFormModal open={modal === "task" || !!openTask} onClose={() => (setModal(null), setOpenTask(null))} task={openTask ?? undefined} defaults={{ ...loc, component_id: c.id }} />
       <UploadModal open={modal === "upload"} onClose={() => setModal(null)} defaults={{ ...loc, component_id: c.id }} />
+      {modal === "qr" && <QrModal type="component" id={c.id} onClose={() => setModal(null)} />}
       {dialog}
     </div>
   );

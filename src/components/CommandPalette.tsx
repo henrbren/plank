@@ -98,9 +98,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     }
     if (!q.trim()) {
       const items: Result[] = nav.lease
-        ? [{ key: "nav-home", icon: <House className="size-4" />, label: "Pult", run: go(`/o/${orgId}`) }]
+        ? [{ key: "nav-home", icon: <House className="size-4" />, label: "Utleie", run: go(`/o/${orgId}`) }]
         : [{ key: "nav-home", icon: <House className="size-4" />, label: "Oversikt", run: go(`/o/${orgId}`) }];
-      if (nav.utleie && !nav.lease) items.push({ key: "nav-pult", icon: <KeyRound className="size-4" />, label: "Pult", sub: "Utleie", run: go(`/o/${orgId}/pult`) });
+      if (nav.utleie && !nav.lease) items.push({ key: "nav-pult", icon: <KeyRound className="size-4" />, label: "Utleie", run: go(`/o/${orgId}/pult`) });
       if (nav.lease && nav.drift) items.push({ key: "nav-drift", icon: <BarChart3 className="size-4" />, label: "Drift", sub: "FDV-oversikten", run: go(`/o/${orgId}/drift`) });
       if (nav.kart) items.push({ key: "nav-map", icon: <Map className="size-4" />, label: "Kart", sub: "Hvor eiendommene er", run: go(`/o/${orgId}/kart`) });
       if (nav.tasks) items.push({ key: "nav-tasks", icon: <ENTITY_ICONS.task className="size-4" />, label: "Oppgaver", run: go(`/o/${orgId}/tasks`) });

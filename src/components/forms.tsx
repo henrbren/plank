@@ -3,17 +3,24 @@ import { useNavigate } from "react-router";
 import { FolderTree, KeyRound, Upload, X } from "lucide-react";
 import {
   DOCUMENT_KINDS,
+  PART_KINDS,
+  partLabel,
   TASK_PRIORITIES,
   TASK_STATUSES,
   TASK_TYPES,
+  TAG_COLORS,
   type Building,
+  type BuildingPart,
   type Component,
+  type DocumentTag,
   type Floor,
   type Property,
   type Room,
   type Task,
+  type TreePart,
   type TreeProperty,
 } from "@shared/types";
+import type { Document as SharedDocument } from "@shared/types";
 import { useOrg, useOrgApi, useOrgQuery } from "@/lib/app";
 import { formatBytes } from "@/lib/format";
 import { Button, Field, Input, Modal, Select, Textarea, useToast } from "./ui";
@@ -293,17 +300,27 @@ export function FloorFormModal({ open, onClose, buildingId, floor, nextLevel = 0
 
 // ─── Rom ─────────────────────────────────────────────────────────────────────
 
-export function RoomFormModal({ open, onClose, floorId, room }: { open: boolean; onClose: () => void; floorId?: string; room?: Room }) {
+/** Bygget en etasje hører til, slått opp i treet */
+function useBuildingOfFloor(floorId?: string | null) {
+  const tree = useOrgQuery<TreeProperty[]>("/portfolio/tree");
+  if (!floorId) return undefined;
+  for (const p of tree.data ?? []) for (const b of p.buildings) if (b.floors.some((f) => f.id === floorId)) return b;
+  return undefined;
+}
+
+export function RoomFormModal({ open, onClose, floorId, room, partId }: { open: boolean; onClose: () => void; floorId?: string; room?: Room; partId?: string }) {
   const call = useOrgApi();
-  const { values, bind } = useForm({ name: s(room?.name), number: s(room?.number), usage: s(room?.usage), area: s(room?.area) }, open);
+  const building = useBuildingOfFloor(room?.floor_id ?? floorId);
+  const { values, bind } = useForm({ name: s(room?.name), number: s(room?.number), usage: s(room?.usage), area: s(room?.area), part_id: s(room?.part_id ?? partId) }, open);
   return (
     <FormModal
       open={open}
       onClose={onClose}
       title={room ? "Rediger rom" : "Nytt rom"}
       onSubmit={async () => {
-        if (room) await call(`/portfolio/rooms/${room.id}`, { method: "PATCH", body: values });
-        else await call("/portfolio/rooms", { body: { ...values, floor_id: floorId } });
+        const body = { ...values, part_id: values.part_id || null };
+        if (room) await call(`/portfolio/rooms/${room.id}`, { method: "PATCH", body });
+        else await call("/portfolio/rooms", { body: { ...body, floor_id: floorId } });
       }}
     >
       <div className="grid grid-cols-[120px_1fr] gap-4">
@@ -322,6 +339,109 @@ export function RoomFormModal({ open, onClose, floorId, room }: { open: boolean;
           <Input inputMode="decimal" {...bind("area")} />
         </Field>
       </div>
+      {building && building.parts.length > 0 && (
+        <Field label="Seksjon eller enhet">
+          <Select {...bind("part_id")}>
+            <option value="">–</option>
+            <PartOptions parts={building.parts} />
+          </Select>
+        </Field>
+      )}
+    </FormModal>
+  );
+}
+
+// ─── Seksjon / enhet ─────────────────────────────────────────────────────────
+
+export function PartFormModal({
+  open,
+  onClose,
+  buildingId,
+  part,
+  parentId,
+}: {
+  open: boolean;
+  onClose: () => void;
+  buildingId: string;
+  part?: BuildingPart;
+  parentId?: string | null;
+}) {
+  const call = useOrgApi();
+  const navigate = useNavigate();
+  const { orgId } = useOrg();
+  const tree = useOrgQuery<TreeProperty[]>("/portfolio/tree");
+  const building = tree.data?.flatMap((p) => p.buildings).find((b) => b.id === buildingId);
+  const parent = building?.parts.find((p) => p.id === (part?.parent_id ?? parentId));
+  const { values, bind } = useForm(
+    {
+      kind: s(part?.kind ?? (parent ? "Leilighet" : "Seksjon")),
+      name: s(part?.name),
+      number: s(part?.number),
+      parent_id: s(part?.parent_id ?? parentId),
+      floor_id: s(part?.floor_id),
+      usage: s(part?.usage),
+      area: s(part?.area),
+      description: s(part?.description),
+    },
+    open,
+  );
+  return (
+    <FormModal
+      open={open}
+      onClose={onClose}
+      title={part ? `Rediger ${part.kind.toLowerCase()}` : parent ? `Ny enhet i ${partLabel(parent)}` : "Ny seksjon eller enhet"}
+      onSubmit={async () => {
+        const body = { ...values, parent_id: values.parent_id || null, floor_id: values.floor_id || null };
+        if (part) await call(`/portfolio/parts/${part.id}`, { method: "PATCH", body });
+        else {
+          const p = await call<BuildingPart>("/portfolio/parts", { body: { ...body, building_id: buildingId } });
+          navigate(`/o/${orgId}/parts/${p.id}`);
+        }
+      }}
+    >
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-[150px_120px_1fr]">
+        <Field label="Type" hint="Velg eller skriv selv">
+          <Input required list="plank-part-kinds" {...bind("kind")} />
+          <datalist id="plank-part-kinds">
+            {PART_KINDS.map((k) => (
+              <option key={k} value={k} />
+            ))}
+          </datalist>
+        </Field>
+        <Field label="Nummer">
+          <Input placeholder="H0201" {...bind("number")} />
+        </Field>
+        <Field label="Navn">
+          <Input required autoFocus placeholder="F.eks. Seksjon A" {...bind("name")} />
+        </Field>
+      </div>
+      <div className={grid2}>
+        <Field label="Del av">
+          <Select {...bind("parent_id")}>
+            <option value="">Bygget direkte</option>
+            {building && <PartOptions parts={building.parts} exclude={part?.id} />}
+          </Select>
+        </Field>
+        <Field label="Etasje" hint="Valgfritt. Fint for leiligheter og lokaler.">
+          <Select {...bind("floor_id")}>
+            <option value="">–</option>
+            {building?.floors.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Bruk">
+          <Input placeholder="Bolig, næring, felles …" {...bind("usage")} />
+        </Field>
+        <Field label="Areal (m²)">
+          <Input inputMode="decimal" {...bind("area")} />
+        </Field>
+      </div>
+      <Field label="Beskrivelse">
+        <Textarea rows={3} {...bind("description")} />
+      </Field>
     </FormModal>
   );
 }
@@ -331,6 +451,7 @@ export function RoomFormModal({ open, onClose, floorId, room }: { open: boolean;
 export interface LocationValue {
   property_id: string;
   building_id: string;
+  part_id: string;
   floor_id: string;
   room_id: string;
 }
@@ -344,7 +465,7 @@ export function LocationPicker({ value, onChange, requireBuilding }: { value: Lo
   return (
     <div className={grid2}>
       <Field label="Eiendom">
-        <Select value={property?.id ?? ""} onChange={(e) => onChange({ property_id: e.target.value, building_id: "", floor_id: "", room_id: "" })}>
+        <Select value={property?.id ?? ""} onChange={(e) => onChange({ property_id: e.target.value, building_id: "", part_id: "", floor_id: "", room_id: "" })}>
           <option value="">{requireBuilding ? "Velg …" : "Ingen"}</option>
           {props.map((p) => (
             <option key={p.id} value={p.id}>
@@ -354,7 +475,7 @@ export function LocationPicker({ value, onChange, requireBuilding }: { value: Lo
         </Select>
       </Field>
       <Field label="Bygg">
-        <Select value={value.building_id} disabled={!property} onChange={(e) => onChange({ ...value, property_id: property?.id ?? "", building_id: e.target.value, floor_id: "", room_id: "" })}>
+        <Select value={value.building_id} disabled={!property} onChange={(e) => onChange({ ...value, property_id: property?.id ?? "", building_id: e.target.value, part_id: "", floor_id: "", room_id: "" })}>
           <option value="">{requireBuilding ? "Velg …" : "Hele eiendommen"}</option>
           {property?.buildings.map((b) => (
             <option key={b.id} value={b.id}>
@@ -383,14 +504,49 @@ export function LocationPicker({ value, onChange, requireBuilding }: { value: Lo
           ))}
         </Select>
       </Field>
+      {building && building.parts.length > 0 && (
+        <Field label="Seksjon eller enhet">
+          <Select value={value.part_id} onChange={(e) => onChange({ ...value, part_id: e.target.value })}>
+            <option value="">–</option>
+            <PartOptions parts={building.parts} />
+          </Select>
+        </Field>
+      )}
     </div>
   );
 }
 
-const emptyLoc = (v?: Partial<LocationValue>): LocationValue => ({ property_id: v?.property_id ?? "", building_id: v?.building_id ?? "", floor_id: v?.floor_id ?? "", room_id: v?.room_id ?? "" });
+/** Seksjonene i et bygg som innrykket liste, enheter under seksjonen de hører til */
+export function PartOptions({ parts, exclude }: { parts: TreePart[]; exclude?: string }) {
+  const rows: { part: TreePart; depth: number }[] = [];
+  const walk = (parent: string | null, depth: number) => {
+    for (const part of parts.filter((p) => p.parent_id === parent && p.id !== exclude)) {
+      rows.push({ part, depth });
+      if (depth < 6) walk(part.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return (
+    <>
+      {rows.map(({ part, depth }) => (
+        <option key={part.id} value={part.id}>
+          {`${"\u2003".repeat(depth)}${partLabel(part)}`}
+        </option>
+      ))}
+    </>
+  );
+}
+
+const emptyLoc = (v?: Partial<LocationValue>): LocationValue => ({
+  property_id: v?.property_id ?? "",
+  building_id: v?.building_id ?? "",
+  part_id: v?.part_id ?? "",
+  floor_id: v?.floor_id ?? "",
+  room_id: v?.room_id ?? "",
+});
 
 function locPayload(l: LocationValue) {
-  return { property_id: l.property_id || null, building_id: l.building_id || null, floor_id: l.floor_id || null, room_id: l.room_id || null };
+  return { property_id: l.property_id || null, building_id: l.building_id || null, part_id: l.part_id || null, floor_id: l.floor_id || null, room_id: l.room_id || null };
 }
 
 // ─── Komponent ───────────────────────────────────────────────────────────────
@@ -400,7 +556,9 @@ export function ComponentFormModal({ open, onClose, component, defaults }: { ope
   const navigate = useNavigate();
   const { orgId } = useOrg();
   const [loc, setLoc] = useState<LocationValue>(emptyLoc());
-  const initKey = JSON.stringify(component ? { building_id: component.building_id ?? "", floor_id: component.floor_id ?? "", room_id: component.room_id ?? "" } : (defaults ?? {}));
+  const initKey = JSON.stringify(
+    component ? { building_id: component.building_id ?? "", part_id: component.part_id ?? "", floor_id: component.floor_id ?? "", room_id: component.room_id ?? "" } : (defaults ?? {}),
+  );
   useEffect(() => {
     if (open) setLoc(emptyLoc(JSON.parse(initKey)));
   }, [open, initKey]);
@@ -499,11 +657,34 @@ export function ComponentFormModal({ open, onClose, component, defaults }: { ope
 
 // ─── Oppgave ─────────────────────────────────────────────────────────────────
 
+/** Bilder som fulgte med en avviksmelding (fra QR-merke) */
+function TaskPhotos({ taskId }: { taskId: string }) {
+  const { orgId } = useOrg();
+  const photos = useOrgQuery<SharedDocument[]>(`/documents?task_id=${taskId}&limit=12`);
+  if (!photos.data?.length) return null;
+  return (
+    <div>
+      <div className="mb-1.5 text-[13px] font-medium text-ink-2">Bilder</div>
+      <div className="flex flex-wrap gap-2">
+        {photos.data.map((d) => (
+          <a key={d.id} href={`/api/orgs/${orgId}/documents/${d.id}/file`} target="_blank" rel="noreferrer" className="block size-20 overflow-hidden rounded-lg border border-line bg-panel-2">
+            <img src={`/api/orgs/${orgId}/documents/${d.id}/file`} alt={d.title} loading="lazy" className="size-full object-cover" />
+          </a>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function TaskFormModal({ open, onClose, task, defaults }: { open: boolean; onClose: () => void; task?: Task; defaults?: Partial<LocationValue> & { component_id?: string; type?: string } }) {
   const call = useOrgApi();
   const toast = useToast();
   const [loc, setLoc] = useState<LocationValue>(emptyLoc());
-  const initKey = JSON.stringify(task ? { property_id: task.property_id ?? "", building_id: task.building_id ?? "", floor_id: task.floor_id ?? "", room_id: task.room_id ?? "" } : (defaults ?? {}));
+  const initKey = JSON.stringify(
+    task
+      ? { property_id: task.property_id ?? "", building_id: task.building_id ?? "", part_id: task.part_id ?? "", floor_id: task.floor_id ?? "", room_id: task.room_id ?? "" }
+      : (defaults ?? {}),
+  );
   useEffect(() => {
     if (open) setLoc(emptyLoc(JSON.parse(initKey)));
   }, [open, initKey]);
@@ -574,6 +755,7 @@ export function TaskFormModal({ open, onClose, task, defaults }: { open: boolean
       <Field label="Beskrivelse">
         <Textarea rows={4} {...bind("description")} />
       </Field>
+      {task && <TaskPhotos taskId={task.id} />}
       <LocationPicker value={loc} onChange={setLoc} />
       <div className={grid2}>
         <Field label="Komponent">
@@ -596,26 +778,39 @@ export function TaskFormModal({ open, onClose, task, defaults }: { open: boolean
 
 // ─── Opplasting ──────────────────────────────────────────────────────────────
 
-export function UploadModal({ open, onClose, defaults }: { open: boolean; onClose: () => void; defaults?: Partial<LocationValue> & { component_id?: string } }) {
+export interface UploadDefaults extends Partial<LocationValue> {
+  component_id?: string;
+  /** Mappene filene skal legges i */
+  tag_ids?: string[];
+  kind?: string;
+}
+
+export function UploadModal({ open, onClose, defaults, initialFiles }: { open: boolean; onClose: () => void; defaults?: UploadDefaults; initialFiles?: File[] }) {
   const call = useOrgApi();
   const toast = useToast();
+  const { canEdit } = useOrg();
+  const tags = useOrgQuery<DocumentTag[]>(open ? "/document-tags" : null, { staleTime: 30_000 });
   const [files, setFiles] = useState<File[]>([]);
   const [kind, setKind] = useState("annet");
   const [loc, setLoc] = useState<LocationValue>(emptyLoc());
+  const [tagIds, setTagIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
-  const [drag, setDrag] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
   const defaultsKey = useMemo(() => JSON.stringify(defaults ?? {}), [defaults]);
 
   useEffect(() => {
     if (open) {
-      setFiles([]);
-      setKind("annet");
-      setLoc(emptyLoc(JSON.parse(defaultsKey)));
+      const d = JSON.parse(defaultsKey) as UploadDefaults;
+      setFiles(initialFiles ?? []);
+      setKind(d.kind ?? "annet");
+      setLoc(emptyLoc(d));
+      setTagIds(d.tag_ids ?? []);
       setProgress(null);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, defaultsKey]);
+  const [drag, setDrag] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const add = (list: FileList | null) => {
     if (!list) return;
@@ -633,10 +828,11 @@ export function UploadModal({ open, onClose, defaults }: { open: boolean; onClos
         form.set("kind", kind);
         for (const [k, v] of Object.entries(locPayload(loc))) if (v) form.set(k, v);
         if (defaults?.component_id) form.set("component_id", defaults.component_id);
+        if (tagIds.length) form.set("tag_ids", tagIds.join(","));
         await call("/documents", { form }, i === files.length - 1);
         ok++;
       }
-      toast(`${ok} fil${ok === 1 ? "" : "er"} lastet opp – tekst hentes ut i bakgrunnen`, "ok");
+      toast(`${ok} fil${ok === 1 ? "" : "er"} lastet opp – AI leser ${ok === 1 ? "den" : "dem"} i bakgrunnen`, "ok");
       onClose();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Opplasting feilet", "bad");
@@ -707,6 +903,29 @@ export function UploadModal({ open, onClose, defaults }: { open: boolean; onClos
           </Select>
         </Field>
         <LocationPicker value={loc} onChange={setLoc} />
+        {canEdit && (tags.data?.length ?? 0) > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium text-ink-2">Mapper</span>
+            <div className="flex flex-wrap gap-1.5">
+              {tags.data!.map((t) => {
+                const on = tagIds.includes(t.id);
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setTagIds((cur) => (on ? cur.filter((id) => id !== t.id) : [...cur, t.id]))}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-medium transition-colors ${on ? "border-ink bg-ink text-bg" : "border-line-strong text-ink-2 hover:bg-panel-2"}`}
+                  >
+                    <span className="size-2 rounded-full" style={{ backgroundColor: TAG_COLORS[t.color as keyof typeof TAG_COLORS]?.hex ?? TAG_COLORS.stone.hex }} />
+                    {t.name}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[12.5px] text-muted">AI legger dessuten filene i mappene som passer, når den har lest dem.</span>
+          </div>
+        )}
       </div>
     </Modal>
   );

@@ -6,6 +6,8 @@
 //  - «side»/«dashboard» i meldingen → create_artifact
 //  - «oppgave»/«avvik» → create_task
 //  - ellers → search_documents, deretter et tekstsvar som oppsummerer verktøyresultatet
+//  - Uten strømming svarer den med JSON for dokumentlesing («Returner JSON»), mappeforslag
+//    ({"folders": …}) og dokumenter som passer i en mappe ({"matches": …})
 import { createServer } from "node:http";
 
 const PORT = Number(process.env.PORT ?? 8788);
@@ -47,6 +49,65 @@ function lastUserText(msgs) {
     .join("\n");
 }
 
+// ─── JSON-svar for dokument-AI ───────────────────────────────────────────────
+
+const TOPICS = [
+  { name: "Ventilasjon", words: ["ventilasjon", "aggregat", "filter", "luft"], color: "blue", ns: "36", component: "Ventilasjonsaggregat", supplier: "Systemair AS" },
+  { name: "Brannsikring", words: ["brann", "sprinkler", "slokk", "røykvarsl"], color: "red", ns: "27", component: "Brannalarmanlegg", supplier: "Firesafe AS" },
+  { name: "Heis", words: ["heis"], color: "violet", ns: "62", component: "Heis A", supplier: "Kone AS" },
+  { name: "Elektro", words: ["elektro", "tavle", "lys", "strøm"], color: "amber", ns: "43", component: "Hovedtavle", supplier: "Elektroinstallatøren AS" },
+  { name: "Avtaler og garantier", words: ["avtale", "kontrakt", "garanti"], color: "green", ns: null, component: null, supplier: null },
+];
+
+function topicOf(text) {
+  const t = text.toLowerCase();
+  return TOPICS.find((x) => x.words.some((w) => t.includes(w))) ?? null;
+}
+
+function jsonAnswer(body) {
+  const text = lastUserText(body.messages);
+  if (text.includes("Returner JSON:")) {
+    const filename = (text.match(/Filnavn: (.+)/) ?? [])[1]?.trim() ?? "dokument";
+    const content = (text.match(/<<<([\s\S]*)>>>/) ?? [])[1] ?? "";
+    const topic = topicOf(`${filename} ${content}`);
+    const lower = `${filename} ${content}`.toLowerCase();
+    const kind = lower.includes("avtale") || lower.includes("kontrakt") ? "avtale" : lower.includes("service") || lower.includes("kontroll") ? "kontroll" : lower.includes("datablad") ? "produktdatablad" : "fdv";
+    const tags = [...text.matchAll(/^- (\S+): ([^–\n]+)/gm)].filter(([, , name]) => topic && name.trim().toLowerCase().includes(topic.name.toLowerCase().slice(0, 5))).map(([, id]) => id);
+    const year = new Date().getFullYear();
+    return {
+      title: `${topic ? topic.name + " – " : ""}${filename.replace(/\.[a-z0-9]+$/i, "").replace(/[-_]+/g, " ")}`.slice(0, 90),
+      kind,
+      ns3451: topic?.ns ?? null,
+      summary: `Mock-sammendrag: ${content.trim().replace(/\s+/g, " ").slice(0, 140) || "dokumentet beskriver drift og vedlikehold."}`,
+      component: topic?.component ?? null,
+      manufacturer: null,
+      model: null,
+      serial_number: null,
+      tfm: null,
+      supplier: topic?.supplier ?? null,
+      supplier_org_nr: null,
+      installed_at: null,
+      warranty_until: topic?.component ? `${year + (topic.name.length % 3)}-0${(topic.name.length % 8) + 1}-15` : null,
+      last_service_at: topic?.component ? `${year - 1}-10-01` : null,
+      service_interval_months: topic?.component ? 12 : null,
+      parties: topic?.supplier ? [{ role: "leverandør", name: topic.supplier, org_nr: null }] : [],
+      tags,
+    };
+  }
+  const lines = [...text.matchAll(/^(\d+)\. (.+)$/gm)].map(([, n, line]) => ({ n: Number(n), line }));
+  if (text.includes('{"folders"')) {
+    const folders = TOPICS.map((t) => ({ name: t.name, description: `Dokumenter om ${t.name.toLowerCase()}: drift, service og dokumentasjon.`, color: t.color, docs: lines.filter((l) => topicOf(l.line) === t).map((l) => l.n) })).filter((f) => f.docs.length >= 1);
+    return { folders };
+  }
+  if (text.includes('{"matches"')) {
+    const name = ((text.match(/Mappe: «([^»]+)»/) ?? [])[1] ?? "").toLowerCase();
+    const topic = TOPICS.find((t) => t.name.toLowerCase().slice(0, 5) === name.slice(0, 5)) ?? TOPICS.find((t) => t.words.some((w) => name.includes(w)));
+    const matches = lines.filter((l) => (topic ? topic.words.some((w) => l.line.toLowerCase().includes(w)) : l.line.toLowerCase().includes(name.slice(0, 5)))).map((l) => ({ n: l.n, reason: `Handler om ${(topic?.name ?? name).toLowerCase()}` }));
+    return { matches };
+  }
+  return null;
+}
+
 function plan(body) {
   const msgs = body.messages;
   const last = msgs[msgs.length - 1];
@@ -67,6 +128,24 @@ function plan(body) {
     };
   }
   const text = lastUserText(msgs).toLowerCase();
+  if (text.includes("pdf") && toolNames.has("create_pdf_report")) {
+    return {
+      blocks: [
+        {
+          type: "tool_use",
+          id: id("toolu"),
+          name: "create_pdf_report",
+          input: {
+            title: "Tilstandsrapport ventilasjon",
+            summary: "Oppsummerer status for ventilasjonsanleggene og hva som bør følges opp.",
+            markdown:
+              "## Sammendrag\n\nAnleggene er i hovedsak i god stand. To aggregater har filterbytte på overtid.\n\n## Status per anlegg\n\n| Anlegg | Plassering | Siste service | Tilstand |\n|---|---|---|---|\n| 360.01 Aggregat | Teknisk rom | 12. mars 2026 | TG1 |\n| 360.02 Aggregat | Tak | 3. juni 2025 | TG2 |\n\n## Anbefalte tiltak\n\n1. Bytt filter på 360.02 innen fire uker.\n2. Bestill innregulering etter filterbytte.\n\n> Rapporten bygger på dokumentene i arkivet. Se [dokumentet](plank://document/doc_eksempel).",
+          },
+        },
+      ],
+      stop: "tool_use",
+    };
+  }
   if ((text.includes("side") || text.includes("dashboard")) && toolNames.has("create_artifact")) {
     return {
       blocks: [
@@ -116,6 +195,13 @@ createServer(async (req, res) => {
   if (errors.length) {
     res.writeHead(400, { "content-type": "application/json" });
     res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: errors.join("; ") } }));
+    return;
+  }
+  const json = body.stream ? null : jsonAnswer(body);
+  if (json) {
+    await new Promise((r) => setTimeout(r, 600));
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: id("msg"), type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: JSON.stringify(json) }], stop_reason: "end_turn", usage: { input_tokens: 400, output_tokens: 120 } }));
     return;
   }
   const { blocks, stop } = plan(body);
