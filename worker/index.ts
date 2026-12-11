@@ -184,9 +184,10 @@ export default {
         await purgeFiles(env, 20_000).catch((err) => console.error("Sletting av filer feilet", err));
         await purgeClicks(env).catch((err) => console.error("Sletting av gamle klikk feilet", err));
         await purgeVectors(env).catch((err) => console.error("Sletting av vektorer feilet", err));
-        await backfillDocumentVectors(env).catch((err) => console.error("Vektorindeksering av dokumenter feilet", err));
       })(),
     );
+    // Egen tråd, så indekseringen ikke venter på alt det andre. Etterslepet etter første deploy er stort.
+    ctx.waitUntil(backfillDocumentVectors(env, 60_000).catch((err) => console.error("Vektorindeksering av dokumenter feilet", err)));
   },
   async queue(batch: MessageBatch, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(notePulse(env, "queue").catch((err) => console.error("Kø-puls feilet", err)));

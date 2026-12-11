@@ -246,6 +246,9 @@ export async function indexDocumentText(env: Env, doc: { id: string; org_id: str
  * Lager vektorer for dokumenter som har tekst, men ingen vektorer ennå (alt som fantes før semantisk søk),
  * og prøver feilede på nytt. Nyeste først. Teksten deles på samme måte som i indexDocumentText.
  */
+/** Dokumenter som indekseres samtidig. Arbeidet er mest venting på Workers AI og Vectorize. */
+const BACKFILL_CONCURRENCY = 6;
+
 export async function backfillDocumentVectors(env: Env, budgetMs = 25_000): Promise<number> {
   if (!vectorsEnabled(env)) return 0;
   const until = Date.now() + budgetMs;
@@ -257,17 +260,22 @@ export async function backfillDocumentVectors(env: Env, budgetMs = 25_000): Prom
        JOIN document_text t ON t.document_id = d.id
        LEFT JOIN document_vectors v ON v.document_id = d.id
        WHERE v.document_id IS NULL OR v.model != ? OR (v.error IS NOT NULL AND v.indexed_at < ?)
-       ORDER BY d.updated_at DESC LIMIT 5`,
+       ORDER BY d.updated_at DESC LIMIT ?`,
       EMBED_MODEL,
       now() - RETRY_AFTER_MS,
+      BACKFILL_CONCURRENCY * 4,
     );
     if (docs.length === 0) break;
-    for (const doc of docs) {
-      const row = await first<{ content: string }>(env.DB, `SELECT content FROM document_text WHERE document_id = ?`, doc.id);
-      await indexDocumentVectors(env, doc, chunkText(row?.content ?? ""));
-      done++;
-      if (Date.now() >= until) break;
-    }
+    let next = 0;
+    const worker = async () => {
+      while (next < docs.length && Date.now() < until) {
+        const doc = docs[next++]!;
+        const row = await first<{ content: string }>(env.DB, `SELECT content FROM document_text WHERE document_id = ?`, doc.id);
+        await indexDocumentVectors(env, doc, chunkText(row?.content ?? ""));
+        done++;
+      }
+    };
+    await Promise.all(Array.from({ length: BACKFILL_CONCURRENCY }, worker));
   }
   return done;
 }
