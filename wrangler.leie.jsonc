@@ -27,6 +27,7 @@
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "plank-files" }],
   "ai": { "binding": "AI" },
+  "vectorize": [{ "binding": "VECTORIZE", "index_name": "plank-docs" }],
   "browser": { "binding": "BROWSER" },
   "queues": {
     "producers": [{ "binding": "BOLIGMAPPA_QUEUE", "queue": "plank-boligmappa" }]
