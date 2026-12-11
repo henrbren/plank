@@ -7,6 +7,7 @@ import { fillField, parseModelExtract, parseStoredExtract, pickComponent, should
 import { freeDocumentsLeft } from "./billing";
 import { aiPause, recordUsage } from "./usage";
 import { addMonths, newId, now } from "./util";
+import { EMBED_MODEL, indexDocumentVectors, RETRY_AFTER_MS, vectorsEnabled } from "./vectors";
 import { publishSuppliersForOrg } from "../services/suppliers";
 
 const MAX_TEXT_CHARS = 800_000; // D1 har ~2 MB radgrense
@@ -237,7 +238,38 @@ export async function indexDocumentText(env: Env, doc: { id: string; org_id: str
       );
     await env.DB.batch(stmts);
   }
+  await indexDocumentVectors(env, doc, chunks);
   return content.length;
+}
+
+/**
+ * Lager vektorer for dokumenter som har tekst, men ingen vektorer ennå (alt som fantes før semantisk søk),
+ * og prøver feilede på nytt. Nyeste først. Teksten deles på samme måte som i indexDocumentText.
+ */
+export async function backfillDocumentVectors(env: Env, budgetMs = 25_000): Promise<number> {
+  if (!vectorsEnabled(env)) return 0;
+  const until = Date.now() + budgetMs;
+  let done = 0;
+  while (Date.now() < until) {
+    const docs = await all<{ id: string; org_id: string; title: string }>(
+      env.DB,
+      `SELECT d.id, d.org_id, d.title FROM documents d
+       JOIN document_text t ON t.document_id = d.id
+       LEFT JOIN document_vectors v ON v.document_id = d.id
+       WHERE v.document_id IS NULL OR v.model != ? OR (v.error IS NOT NULL AND v.indexed_at < ?)
+       ORDER BY d.updated_at DESC LIMIT 5`,
+      EMBED_MODEL,
+      now() - RETRY_AFTER_MS,
+    );
+    if (docs.length === 0) break;
+    for (const doc of docs) {
+      const row = await first<{ content: string }>(env.DB, `SELECT content FROM document_text WHERE document_id = ?`, doc.id);
+      await indexDocumentVectors(env, doc, chunkText(row?.content ?? ""));
+      done++;
+      if (Date.now() >= until) break;
+    }
+  }
+  return done;
 }
 
 /** Oppdaterer tittel i indeksen når et dokument får ny tittel */
@@ -778,5 +810,11 @@ export function ftsQuery(q: string): string | null {
     .filter((t) => t.length > 0 && !/^(and|or|not|near)$/i.test(t))
     .slice(0, 12);
   if (terms.length === 0) return null;
-  return terms.map((t) => `"${t}"*`).join(" ");
+  // Småord som «i» og «på» blir prefikssøk som treffer nesten alt, særlig når søket faller tilbake til OR
+  const meaningful = terms.filter((t) => !STOPWORDS.has(t.toLowerCase()));
+  return (meaningful.length ? meaningful : terms).map((t) => (t.length === 1 ? `"${t}"` : `"${t}"*`)).join(" ");
 }
+
+const STOPWORDS = new Set(
+  "i på av til og en et ei for med som er det den de om fra har at å ved hva når hvor hvem hvilke hvordan kan vi du jeg skal må ikke eller men så seg sin sitt sine the of and in to a".split(" "),
+);

@@ -203,26 +203,26 @@ export async function resolveWritableLocation(env: Env, orgId: string, loc: Part
 }
 
 /** Lesbar beskrivelse av en plassering, f.eks. «Sagbruket › Hovedbygg › 2. etasje › Pantry» */
-export async function describeLocation(env: Env, loc: Partial<Location>): Promise<string> {
+export async function describeLocation(env: Env, orgId: string, loc: Partial<Location>): Promise<string> {
   const parts: string[] = [];
   if (loc.property_id) {
-    const p = await first<{ name: string }>(env.DB, `SELECT name FROM properties WHERE id = ?`, loc.property_id);
+    const p = await first<{ name: string }>(env.DB, `SELECT name FROM properties WHERE id = ? AND org_id = ?`, loc.property_id, orgId);
     if (p) parts.push(p.name);
   }
   if (loc.building_id) {
-    const b = await first<{ name: string }>(env.DB, `SELECT name FROM buildings WHERE id = ?`, loc.building_id);
+    const b = await first<{ name: string }>(env.DB, `SELECT name FROM buildings WHERE id = ? AND org_id = ?`, loc.building_id, orgId);
     if (b) parts.push(b.name);
   }
   if (loc.part_id) {
-    const s = await first<{ name: string; number: string | null }>(env.DB, `SELECT name, number FROM building_parts WHERE id = ?`, loc.part_id);
+    const s = await first<{ name: string; number: string | null }>(env.DB, `SELECT name, number FROM building_parts WHERE id = ? AND org_id = ?`, loc.part_id, orgId);
     if (s) parts.push(partLabel(s));
   }
   if (loc.floor_id) {
-    const f = await first<{ name: string }>(env.DB, `SELECT name FROM floors WHERE id = ?`, loc.floor_id);
+    const f = await first<{ name: string }>(env.DB, `SELECT name FROM floors WHERE id = ? AND org_id = ?`, loc.floor_id, orgId);
     if (f) parts.push(f.name);
   }
   if (loc.room_id) {
-    const r = await first<{ name: string; number: string | null }>(env.DB, `SELECT name, number FROM rooms WHERE id = ?`, loc.room_id);
+    const r = await first<{ name: string; number: string | null }>(env.DB, `SELECT name, number FROM rooms WHERE id = ? AND org_id = ?`, loc.room_id, orgId);
     if (r) parts.push(r.number ? `${r.number} ${r.name}` : r.name);
   }
   return parts.join(" › ");

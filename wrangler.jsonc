@@ -31,8 +31,12 @@
     { "binding": "FILES", "bucket_name": "plank-files" }
   ],
 
-  // Workers AI brukes til å konvertere PDF/Office/bilder til markdown (toMarkdown).
+  // Workers AI brukes til å konvertere PDF/Office/bilder til markdown (toMarkdown) og til embeddings for søket.
   "ai": { "binding": "AI" },
+
+  // Semantisk dokumentsøk. Én navnerom per organisasjon. Lages én gang med:
+  //   npx wrangler vectorize create plank-docs --dimensions=1024 --metric=cosine
+  "vectorize": [{ "binding": "VECTORIZE", "index_name": "plank-docs" }],
 
   // Browser Rendering tar skjermbilder til hjelpesenteret. Mangler bindingen, hopper fangsten over.
   "browser": { "binding": "BROWSER" },

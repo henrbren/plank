@@ -1798,6 +1798,30 @@ export interface IfcSummary {
   indexed_at: number;
 }
 
+// ─── Databehandleravtale ─────────────────────────────────────────────────────
+
+export interface DpaAcceptance {
+  id: string;
+  version: string;
+  provider: string;
+  signer_name: string;
+  signer_title: string | null;
+  signer_email: string;
+  org_name: string;
+  org_nr: string | null;
+  created_at: number;
+}
+
+export interface DpaStatus {
+  /** Gjeldende versjon av avtalen */
+  version: string;
+  /** Siste godkjenning av gjeldende versjon */
+  current: DpaAcceptance | null;
+  /** Siste godkjenning av en eldre versjon, når gjeldende ikke er godtatt */
+  previous: DpaAcceptance | null;
+  org: { name: string; org_nr: string | null };
+}
+
 // ─── Aktivitet / oversikt ────────────────────────────────────────────────────
 
 export interface ActivityItem {

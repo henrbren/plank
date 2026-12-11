@@ -3,6 +3,7 @@ import { activityStatement } from "../lib/activity";
 import { all, first } from "../lib/db";
 import { ApiError, badRequest, notFound } from "../lib/http";
 import { newId, normalizeEmail, now } from "../lib/util";
+import { queueOrgVectorPurge } from "../lib/vectors";
 import { BRANDS, type BrandId } from "../../shared/brand";
 
 const ADMIN_ACTOR = { type: "system" as const, name: "Plattformadministrator" };
@@ -94,6 +95,7 @@ export async function deleteOrg(env: Env, admin: SessionUser, orgId: string, ctx
   const t = now();
   const results = await env.DB.batch([
     env.DB.prepare(`PRAGMA defer_foreign_keys = on`),
+    queueOrgVectorPurge(env, orgId),
     env.DB.prepare(`DELETE FROM document_text WHERE document_id IN (SELECT id FROM documents WHERE org_id = ?)`).bind(orgId),
     env.DB.prepare(`DELETE FROM artifact_versions WHERE artifact_id IN (SELECT id FROM artifacts WHERE org_id = ?)`).bind(orgId),
     ...tables.map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE org_id = ?`).bind(orgId)),

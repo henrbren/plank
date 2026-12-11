@@ -9,6 +9,7 @@ import { useNavFlags } from "@/lib/modules";
 import { formatDate, formatOre } from "@/lib/format";
 import { Badge, Button, ButtonLink, Card, CardHeader, Field, Input, PageHeader, useToast } from "@/components/ui";
 import { BmNotifyChoice } from "@/features/onboarding/BmNotify";
+import { DpaCard } from "@/features/legal/DpaCard";
 
 export function SettingsPage() {
   const { org, orgId, me, isAdmin, canEdit, limited } = useOrg();
@@ -164,6 +165,8 @@ export function SettingsPage() {
             </div>
           </Card>
         )}
+
+        {!limited && <DpaCard />}
 
         {!limited && sources && (
         <Card className="p-5">

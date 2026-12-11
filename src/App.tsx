@@ -25,6 +25,7 @@ import { AccessPage } from "./pages/access";
 import { BoligmappaPage } from "./pages/boligmappa";
 import { LaftPage } from "./pages/laft";
 import { LandingPage } from "./pages/landing";
+import { DpaPage, PrivacyPage, TermsPage } from "./pages/legal";
 import { SupplierAreaPage, SupplierIndex, SupplierLayout, SupplierPage } from "./pages/supplier";
 import {
   AdminAccessRequests,
@@ -122,6 +123,9 @@ export const router = createBrowserRouter([
   { path: "/", element: <RootRedirect /> },
   { path: "/login", element: <LoginPage /> },
   { path: "/om", element: <LandingPage /> },
+  { path: "/personvern", element: <PrivacyPage /> },
+  { path: "/vilkar", element: <TermsPage /> },
+  { path: "/databehandleravtale", element: <DpaPage /> },
   { path: "/demo", element: <SendDemoPage /> },
   { path: "/auth/verify", element: <VerifyPage /> },
   { path: "/auth/vipps", element: <VippsCallbackPage /> },

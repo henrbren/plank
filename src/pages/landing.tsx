@@ -34,6 +34,7 @@ import { useBrand } from "@/lib/brand";
 import { formatOrgNr } from "@/lib/format";
 import { PLAN_IDS, PLANS } from "@shared/types";
 import type { Brand } from "@shared/brand";
+import { LegalLinks } from "./legal";
 
 /** Merkevarene som har egen forside. De andre går rett til innloggingen. */
 export function hasLanding(brand: Brand): boolean {
@@ -403,6 +404,7 @@ function Footer({ lines }: { lines: string[] }) {
           {lines.map((l) => (
             <div key={l}>{l}</div>
           ))}
+          <LegalLinks className="mt-2" />
         </div>
         <div className="flex gap-5 text-[13.5px] text-ink-2 sm:ml-auto">
           <Link to="/login" className="hover:text-ink">

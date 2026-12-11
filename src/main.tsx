@@ -22,9 +22,12 @@ const queryClient = new QueryClient({
 // Flagget settes når en utdatert fane laster på nytt. Fjern det når appen har kommet opp, så neste deploy kan gjøre det én gang til.
 window.setTimeout(clearChunkReload, 8000);
 
+// Offentlige sider som skal kunne leses uten å være logget inn
+const PUBLIC_PATHS = new Set(["/", "/om", "/personvern", "/vilkar", "/databehandleravtale"]);
+
 // Ved utløpt sesjon: send brukeren til innlogging
 window.addEventListener("plank:unauthorized", () => {
-  if (location.pathname === "/" || location.pathname === "/om") return;
+  if (PUBLIC_PATHS.has(location.pathname)) return;
   if (!location.pathname.startsWith("/login") && !location.pathname.startsWith("/auth") && !location.pathname.startsWith("/venter") && !location.pathname.startsWith("/onboarding")) {
     location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
   }

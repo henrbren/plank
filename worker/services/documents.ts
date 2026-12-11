@@ -7,6 +7,7 @@ import { parseStoredExtract } from "../lib/extract";
 import { sleep } from "../lib/retry";
 import { optId, optStr } from "../lib/schemas";
 import { now } from "../lib/util";
+import { queueVectorPurge, semanticSearch, type SemanticHit } from "../lib/vectors";
 import { DOCUMENT_KINDS, type Document, type DocumentBrief, type DocumentPlace, type DocumentRow, type SearchHit } from "../../shared/types";
 import { assertCanEdit, scopeSql, sees } from "../lib/access";
 import { resolveWritableLocation } from "./portfolio";
@@ -471,6 +472,7 @@ export async function deleteDocument(env: Env, orgId: string, id: string) {
   const d = await getDocument(env, orgId, id);
   assertCanEdit(d);
   await env.DB.batch([
+    ...queueVectorPurge(env, id),
     env.DB.prepare(`DELETE FROM document_chunks_fts WHERE document_id = ?`).bind(id),
     env.DB.prepare(`DELETE FROM document_text WHERE document_id = ?`).bind(id),
     env.DB.prepare(`DELETE FROM document_tag_links WHERE document_id = ?`).bind(id),
@@ -482,25 +484,38 @@ export async function deleteDocument(env: Env, orgId: string, id: string) {
   return d;
 }
 
-/** Fulltekstsøk i dokumenter. Prøver AND først, deretter OR. */
-export async function searchDocuments(
-  env: Env,
-  orgId: string,
-  q: string,
-  f: { building_id?: string | null; property_id?: string | null; kind?: string | null; tag_id?: string | null; limit?: number } = {},
-): Promise<SearchHit[]> {
+type SearchFilter = { building_id?: string | null; property_id?: string | null; kind?: string | null; tag_id?: string | null; limit?: number };
+
+/** Filtrene og tilgangen til brukeren, på dokumentene (alias d). Brukes av alle søkemåtene. */
+function searchFilter(orgId: string, f: SearchFilter): { sql: string[]; params: unknown[] } {
+  const sql = ["d.org_id = ?"];
+  const params: unknown[] = [orgId];
+  if (f.building_id) sql.push("d.building_id = ?"), params.push(f.building_id);
+  if (f.property_id) sql.push("d.property_id = ?"), params.push(f.property_id);
+  if (f.kind) sql.push("d.kind = ?"), params.push(f.kind);
+  if (f.tag_id) sql.push(IN_TAG_SQL), params.push(f.tag_id, orgId);
+  const scope = scopeSql({ building: "d.building_id", property: "d.property_id" });
+  sql.push(scope.sql), params.push(...scope.params);
+  return { sql, params };
+}
+
+/** Konstanten i reciprocal rank fusion. 60 er vanlig og gjør at ingen av listene dominerer. */
+const RRF_K = 60;
+
+const excerpt = (text: string) => (text.length > 280 ? `${text.slice(0, 280).replace(/\s+\S*$/, "")} …` : text);
+
+/**
+ * Søk i dokumenter. Fulltekst (AND, så OR) og semantisk søk kjøres samtidig og flettes, så treff på ordene og
+ * treff på meningen kommer i samme liste. Uten Vectorize, eller hvis det tar for lang tid, brukes bare fulltekst.
+ * Semantiske treff sjekkes mot organisasjonen og tilgangen i D1 før de vises.
+ */
+export async function searchDocuments(env: Env, orgId: string, q: string, f: SearchFilter = {}): Promise<SearchHit[]> {
   const base = ftsQuery(q);
   if (!base) return [];
   const limit = Math.min(Math.max(f.limit ?? 12, 1), 50);
+  const semantic = semanticSearch(env, orgId, q);
   const run = async (match: string) => {
-    const where = ["document_chunks_fts MATCH ?", "fts.org_id = ?"];
-    const params: unknown[] = [match, orgId];
-    if (f.building_id) where.push("d.building_id = ?"), params.push(f.building_id);
-    if (f.property_id) where.push("d.property_id = ?"), params.push(f.property_id);
-    if (f.kind) where.push("d.kind = ?"), params.push(f.kind);
-    if (f.tag_id) where.push(IN_TAG_SQL), params.push(f.tag_id, orgId);
-    const scope = scopeSql({ building: "d.building_id", property: "d.property_id" });
-    where.push(scope.sql), params.push(...scope.params);
+    const filter = searchFilter(orgId, f);
     // Hent flere treff enn grensen og slå sammen per dokument
     const rows = await all<SearchHit & { rank: number }>(
       env.DB,
@@ -509,9 +524,11 @@ export async function searchDocuments(
        FROM document_chunks_fts fts
        JOIN documents d ON d.id = fts.document_id
        LEFT JOIN buildings b ON b.id = d.building_id
-       WHERE ${where.join(" AND ")}
+       WHERE document_chunks_fts MATCH ? AND fts.org_id = ? AND ${filter.sql.join(" AND ")}
        ORDER BY rank LIMIT ${limit * 4}`,
-      ...params,
+      match,
+      orgId,
+      ...filter.params,
     );
     const seen = new Map<string, SearchHit>();
     for (const r of rows) {
@@ -523,23 +540,19 @@ export async function searchDocuments(
     return [...seen.values()];
   };
   const hits = await run(base);
-  const found = hits.length > 0 || !base.includes(" ") ? hits : await run(base.split(" ").join(" OR "));
+  const text = hits.length > 0 || !base.includes(" ") ? hits : await run(base.split(" ").join(" OR "));
+  const found = await mergeSemantic(env, orgId, f, text, await semantic, limit);
+
   const needle = q.replace(/[%_]/g, "").trim();
-  if (needle.length < 2) return found;
-  const where = ["d.org_id = ?", "d.extracted LIKE ?"];
-  const params: unknown[] = [orgId, `%${needle}%`];
-  if (f.building_id) where.push("d.building_id = ?"), params.push(f.building_id);
-  if (f.property_id) where.push("d.property_id = ?"), params.push(f.property_id);
-  if (f.kind) where.push("d.kind = ?"), params.push(f.kind);
-  if (f.tag_id) where.push(IN_TAG_SQL), params.push(f.tag_id, orgId);
-  const scope = scopeSql({ building: "d.building_id", property: "d.property_id" });
-  where.push(scope.sql), params.push(...scope.params);
+  if (needle.length < 2 || found.length >= limit) return found;
+  const filter = searchFilter(orgId, f);
   const meta = await all<{ id: string; title: string; kind: Document["kind"]; building_id: string | null; building_name: string | null; extracted: string | null }>(
     env.DB,
     `SELECT d.id, d.title, d.kind, d.building_id, b.name AS building_name, d.extracted
      FROM documents d LEFT JOIN buildings b ON b.id = d.building_id
-     WHERE ${where.join(" AND ")} ORDER BY d.updated_at DESC LIMIT ${limit}`,
-    ...params,
+     WHERE ${filter.sql.join(" AND ")} AND d.extracted LIKE ? ORDER BY d.updated_at DESC LIMIT ${limit}`,
+    ...filter.params,
+    `%${needle}%`,
   );
   const seen = new Set(found.map((h) => h.document_id));
   for (const row of meta) {
@@ -551,6 +564,37 @@ export async function searchDocuments(
     seen.add(row.id);
   }
   return found;
+}
+
+/** Fletter fulltekst- og semantiske treff med reciprocal rank fusion. Semantiske treff må finnes i D1 med samme filter. */
+async function mergeSemantic(env: Env, orgId: string, f: SearchFilter, text: SearchHit[], semantic: SemanticHit[] | null, limit: number): Promise<SearchHit[]> {
+  if (!semantic?.length) return text;
+  const best = new Map<string, SemanticHit>();
+  for (const h of semantic) if (!best.has(h.document_id)) best.set(h.document_id, h);
+  const filter = searchFilter(orgId, f);
+  const allowed = await all<Omit<SearchHit, "snippet">>(
+    env.DB,
+    `SELECT d.id AS document_id, d.title, d.kind, d.building_id, b.name AS building_name
+     FROM documents d LEFT JOIN buildings b ON b.id = d.building_id
+     WHERE d.id IN (SELECT value FROM json_each(?)) AND ${filter.sql.join(" AND ")}`,
+    JSON.stringify([...best.keys()]),
+    ...filter.params,
+  );
+  const byId = new Map(allowed.map((d) => [d.document_id, d]));
+  const score = new Map<string, number>();
+  const hits = new Map<string, SearchHit>();
+  text.forEach((h, i) => {
+    score.set(h.document_id, 1 / (RRF_K + i));
+    hits.set(h.document_id, h);
+  });
+  let rank = 0;
+  for (const [id, h] of best) {
+    const doc = byId.get(id);
+    if (!doc) continue;
+    score.set(id, (score.get(id) ?? 0) + 1 / (RRF_K + rank++));
+    if (!hits.has(id)) hits.set(id, { ...doc, snippet: excerpt(h.text) });
+  }
+  return [...hits.values()].sort((a, b) => score.get(b.document_id)! - score.get(a.document_id)!).slice(0, limit);
 }
 
 /** Hvor lenge agenten venter på et uttrekk som noen andre allerede startet. */

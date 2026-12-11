@@ -17,6 +17,7 @@ import { AccessRequestForm, AccessRequestSent, ORGNR_KEY, type AccessRequestResu
 import { StartWizard, WizardShell } from "@/features/onboarding/Wizard";
 import { JoinOrgs } from "@/features/access/JoinOrgs";
 import { hasLanding, LandingPage } from "./landing";
+import { LegalLinks } from "./legal";
 
 export function AuthFrame({ children }: { children: ReactNode }) {
   const brand = useBrand();
@@ -28,6 +29,7 @@ export function AuthFrame({ children }: { children: ReactNode }) {
         <div className="text-[12px] leading-relaxed text-muted">
           <div>© {new Date().getFullYear()} {brand.copyright}</div>
           {brand.id === "naeringsmappa" && <div className="mt-1">{brand.tagline}</div>}
+          <LegalLinks className="mt-2" />
         </div>
       </div>
       <div className="relative hidden overflow-hidden border-l border-line bg-panel-2 lg:block">
@@ -415,6 +417,17 @@ export function LoginPage() {
             Send innloggingslenke
             <ArrowRight className="size-4" />
           </Button>
+          <p className="mt-3 text-[12px] leading-relaxed text-muted">
+            Når du logger inn, godtar du{" "}
+            <Link to="/vilkar" className="underline-offset-2 hover:text-ink hover:underline">
+              vilkårene
+            </Link>{" "}
+            og at vi behandler opplysninger slik det står i{" "}
+            <Link to="/personvern" className="underline-offset-2 hover:text-ink hover:underline">
+              personvernerklæringen
+            </Link>
+            .
+          </p>
           {brand.id !== "leie" && !supplierMode && !(laftHost && intent === "kommune") && (
             <>
               <div className="my-6 flex items-center gap-3 text-[12px] text-muted">

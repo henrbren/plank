@@ -13,6 +13,7 @@ import { badRequest, body, forbidden, notFound } from "../lib/http";
 import { newId, normalizeEmail, now, osloDay, osloNextMonthStart, todayIso } from "../lib/util";
 import { describeAccess, inviteSchema, listMembers, memberPatchSchema, resolveMemberAccess, scopeStatements } from "../services/members";
 import { blockDomainRejoin, clearDomainBlock } from "../services/domains";
+import { acceptDpa, dpaAcceptSchema, dpaStatus } from "../services/dpa";
 import { availablePlans, buildingCount, effectiveBuildingLimit, isPublicSector, liveSubscription, presentPlan, seesProPlan, setPlan, stripeReady } from "../lib/billing";
 import { boligmappaConfigured, setBoligmappaNotify } from "../lib/boligmappa";
 import { forgetAiPause, freeAllowance, usageByDay, usageThisMonth } from "../lib/usage";
@@ -147,6 +148,14 @@ orgs.patch("/bm-notify", async (c) => {
   const input = await body(c, z.object({ on: z.boolean() }));
   await setBoligmappaNotify(c.env, c.get("orgId"), c.get("user").id, input.on);
   return c.json({ on: input.on });
+});
+
+orgs.get("/dpa", async (c) => c.json(await dpaStatus(c.env, c.get("orgId"))));
+
+orgs.post("/dpa", async (c) => {
+  requireAdmin(c);
+  const input = await body(c, dpaAcceptSchema);
+  return c.json(await acceptDpa(c.env, c.get("orgId"), c.get("user"), brandOf(c), input, c.req.header("cf-connecting-ip") ?? null));
 });
 
 orgs.get("/billing/daily", async (c) => {

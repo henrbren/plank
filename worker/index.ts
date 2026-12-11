@@ -46,6 +46,8 @@ import { maintainHelp } from "./services/help";
 import { publishSupplierPages } from "./services/suppliers";
 import { desk } from "./routes/desk";
 import { notePulse, purgeFiles } from "./services/admin";
+import { purgeVectors, vectorsEnabled } from "./lib/vectors";
+import { backfillDocumentVectors } from "./lib/documents";
 
 const app = new Hono<AppEnv>();
 
@@ -87,6 +89,7 @@ app.get("/api/health", (c) =>
     claude: claudeConfigured(c.env),
     email: emailConfigured(c.env),
     ai: Boolean(c.env.AI),
+    semanticSearch: vectorsEnabled(c.env),
     billing: stripeReady(c.env),
     dev: c.env.DEV_MODE === "true",
   }),
@@ -180,6 +183,8 @@ export default {
         await runOutreach(env).catch((err) => console.error("Salgs-e-post feilet", err));
         await purgeFiles(env, 20_000).catch((err) => console.error("Sletting av filer feilet", err));
         await purgeClicks(env).catch((err) => console.error("Sletting av gamle klikk feilet", err));
+        await purgeVectors(env).catch((err) => console.error("Sletting av vektorer feilet", err));
+        await backfillDocumentVectors(env).catch((err) => console.error("Vektorindeksering av dokumenter feilet", err));
       })(),
     );
   },

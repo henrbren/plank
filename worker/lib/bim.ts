@@ -1,5 +1,6 @@
 import type { Env } from "../env";
 import { newId, now } from "./util";
+import { queueVectorPurge } from "./vectors";
 
 const GUID_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
 const STOREY_HEIGHT = 3.2;
@@ -432,7 +433,7 @@ export async function storeBimModel(
     .all<{ id: string; r2_key: string }>();
   for (const old of previous.results ?? []) {
     await env.FILES.delete(old.r2_key);
-    await env.DB.prepare(`DELETE FROM documents WHERE id = ? AND org_id = ?`).bind(old.id, opts.orgId).run();
+    await env.DB.batch([...queueVectorPurge(env, old.id), env.DB.prepare(`DELETE FROM documents WHERE id = ? AND org_id = ?`).bind(old.id, opts.orgId)]);
   }
 
   const id = newId("doc");

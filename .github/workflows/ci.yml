@@ -23,6 +23,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      # Etter bygget: testene leser wrangler.jsonc, som peker på dist/client
+      - run: npm test
       - uses: actions/upload-artifact@v4
         with:
           name: client

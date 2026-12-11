@@ -159,7 +159,7 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "search_documents",
       description:
-        "Fulltekstsøk i opplastede dokumenter (FDV-dokumentasjon, produktdatablad, rapporter, avtaler m.m.). Returnerer treff med utdrag. Bruk flere korte søkeord heller enn hele setninger. Les deretter relevante dokumenter med read_document.",
+        "Søk i opplastede dokumenter (FDV-dokumentasjon, produktdatablad, rapporter, avtaler m.m.). Kombinerer ordsøk og semantisk søk, så både presise ord (produktnavn, NS-nummer) og beskrivelser av et problem («fukt i kjelleren») fungerer. Returnerer treff med utdrag. Les deretter relevante dokumenter med read_document.",
       input_schema: {
         type: "object",
         properties: {

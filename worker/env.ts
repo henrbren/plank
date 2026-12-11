@@ -13,6 +13,8 @@ export interface Env {
    * Uten binding tar cron-jobben over.
    */
   BOLIGMAPPA_QUEUE?: Queue;
+  /** Semantisk dokumentsøk (indeksen plank-docs). Uten binding brukes bare fulltekstsøk. */
+  VECTORIZE?: Vectorize;
 
   APP_URL: string;
   EMAIL_FROM: string;

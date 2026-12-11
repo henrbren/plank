@@ -2,23 +2,41 @@
 
 **AI-arbeidsflate for FDV** – forvaltning, drift og vedlikehold av eiendom. Tenk «Cursor for FDV»: porteføljen til venstre, arbeidsflaten i midten og agentene til høyre. Agentene leser dokumentene dine, holder FDV-registeret oppdatert, registrerer avvik, spør mot BIM-modellen og bygger egne sider (artifacts) med levende data – for hver eiendom, hvert bygg, hver etasje og hvert rom.
 
-Kjører i sin helhet på Cloudflare: Workers, D1, R2, Workers AI og Cron Triggers. Agentene bruker Claude-API-et, e-post sendes med Resend.
+Kjører i sin helhet på Cloudflare: Workers, D1, R2, Workers AI, Vectorize, Queues, Browser Rendering og Cron Triggers. Agentene bruker Claude-API-et, e-post sendes med Resend og betaling går via Stripe.
+
+Samme kodebase leveres under flere merker, valgt ut fra vertsnavnet (`shared/brand.ts`):
+
+| Merke | Adresse | Leverandør |
+|---|---|---|
+| **Plank** | plank.vixon.no | Vixon Systems |
+| **Leie** | leie.vixon.no | Vixon Systems |
+| **Næringsmappa** | mappa.laft.io | LAFT Software AS (Vixon er underleverandør) |
+| **LAFT Sameie & Borettslag** | sameie.laft.io | LAFT Software AS (Vixon er underleverandør) |
 
 ---
 
-## Innhold i MVP-en
+## Innhold
 
 | Område | Hva er på plass |
 |---|---|
-| **Portefølje** | Eiendom → bygg → etasje → rom, med gnr./bnr., bygningsnummer, BTA, romnummer og areal. Tre i sidepanelet. |
-| **Dokumenter** | Utforsker med mapper (tags på tvers av bygg), steder og typer, rutenett/liste, søk i navn og innhold, flervalg, dra-og-slipp til mapper og opplasting ved å slippe filer. Opplasting til R2, automatisk tekstuttrekk (Workers AI `toMarkdown` for PDF/Office/bilder, Claude som reserve), fulltekstsøk (SQLite FTS5) og AI-lesing (tittel, dokumenttype, NS 3451, sammendrag, leverandør, garanti, service – og sortering i mapper). Dokumenter som ikke er lest, kan leses i bakgrunnen med ett klikk (AI-kø). AI kan foreslå mapper og finne dokumenter som passer i en mappe. Oversikt per utvalg og «Lag side med AI». |
+| **Portefølje** | Eiendom → bygg → etasje → rom, med gnr./bnr., bygningsnummer, BTA, romnummer og areal. Tre i sidepanelet, kart og bygningsdeler. |
+| **Dokumenter** | Utforsker med mapper (tags på tvers av bygg), steder og typer, rutenett/liste, flervalg, dra-og-slipp til mapper og opplasting ved å slippe filer. Opplasting til R2, automatisk tekstuttrekk (Workers AI `toMarkdown` for PDF/Office/bilder, Claude som reserve), **hybridsøk** (ordsøk med SQLite FTS5 + semantisk søk med Vectorize, se under) og AI-lesing (tittel, dokumenttype, NS 3451, sammendrag, leverandør, garanti, service – og sortering i mapper). Dokumenter som ikke er lest, kan leses i bakgrunnen med ett klikk (AI-kø). Deling av dokumenter med eksterne. |
 | **FDV-register** | Komponenter med NS 3451, TFM, produsent/modell, garanti, serviceintervall (neste service beregnes), tilstandsgrad (NS 3424) og IFC-GUID. |
 | **Oppgaver** | Vedlikehold, avvik, kontroller og dokumentasjonsmangler – opprettet av brukere eller agenter. |
 | **Agenter** | Konfigurerbare agenter: instrukser, modell (Claude Sonnet/Opus/Haiku/Fable), innsats, verktøytilganger, avgrensning til eiendom/bygg, tidsplan og e-postrapporter. Seks ferdige maler. Strømmende chat med verktøysteg, tankegang og lenker. |
 | **Artifacts (sider)** | Agentene (eller du) lager HTML-sider som kjøres i en sandkasse og henter levende data via `window.plank`. Versjonshistorikk, gjenoppretting, HTML-redigering og «Be agenten rette»-knapp ved feil. |
 | **BIM / IFC** | 3D-viewer i nettleseren (web-ifc + three.js), etasjefilter, egenskaper for valgt element, import av etasjer og rom til porteføljen, elementindeks som agentene kan spørre mot, og «Registrer som komponent». |
-| **Innlogging** | Magic link via Resend, sesjonscookie, organisasjoner med roller (eier/admin/medlem) og invitasjoner. |
-| **Annet** | Kommandopalett (⌘K), agentpanel (⌘J), aktivitetslogg, lyst/mørkt tema, mobiltilpasset, demodata med IFC-modell. |
+| **Utleie** | Utleiepult med saker, utleieenheter og leiekontrakter (Leie-merket). |
+| **Sameie og borettslag** | Dokumentarkiv tilpasset sameier og borettslag (sameie.laft.io). |
+| **Datakilder** | Boligmappa (bygg og dokumenter, kommunekø via Queues) og LAFT (bygg, arbeidsordrer og dokumentarkiv). |
+| **Leverandører** | Leverandørregister og egen leverandørportal med avgrenset tilgang. |
+| **QR-koder** | QR-merker på eiendommer, bygg, etasjer, rom og komponenter, med utskriftsark. Den som skanner kan se dokumenter (styrt per kode) og melde fra om feil uten å ha konto. |
+| **Utsendelser** | E-postkampanjer og tilgangsforespørsler for Næringsmappa (LAFT). |
+| **Innlogging og tilgang** | Magic link via Resend og Vipps Login (LAFT-merkene). Organisasjoner med roller, invitasjoner, lese-/redigeringstilgang, tidsbegrenset tilgang og avgrensning til valgte eiendommer og bygg. Egne domener per organisasjon. |
+| **Abonnement** | Planer og årspriser via Stripe, AI-bruk per måned og prøveperiode. |
+| **Plattformadmin** | Driftsoversikt, kunder, sikkerhet, trakt, klikk og sidevisninger, «logg inn som» (kun lesing). |
+| **Juridisk** | Personvernerklæring (`/personvern`), vilkår (`/vilkar`) og databehandleravtale (`/databehandleravtale`) per merke. Leverandør og underleverandører styres fra `shared/legal.ts`. Eiere og administratorer godtar databehandleravtalen elektronisk under Innstillinger (lagres i `dpa_acceptances`). Avtalen kan skrives ut med partene utfylt. Ny `DPA_VERSION` krever ny godkjenning. Risiko- og sårbarhetsanalysen ligger i `docs/ros-analyse.md`. |
+| **Annet** | Hjelpesenter, kommandopalett (⌘K), agentpanel (⌘J), aktivitetslogg, lyst/mørkt tema, mobiltilpasset, demodata med IFC-modell. |
 
 ## Arkitektur
 
@@ -30,8 +48,10 @@ Kjører i sin helhet på Cloudflare: Workers, D1, R2, Workers AI og Cron Trigger
  │            │  Agentpanel │ ◀── SSE ── │  ├─ agent-runtime ─────────▶ Claude API   │
  └──────────────────────────┘            │  ├─ D1  (data + FTS5-søk)                 │
    ▲ sandkasse-iframe (artifacts)        │  ├─ R2  (filer)                           │
-   └─ window.plank ⇄ postMessage         │  ├─ Workers AI (toMarkdown)               │
-                                         │  └─ Cron hvert 15. min → planlagte agenter│
+   └─ window.plank ⇄ postMessage         │  ├─ Workers AI (toMarkdown, embeddings)   │
+                                         │  ├─ Vectorize (semantisk søk)             │
+                                         │  ├─ Queues (Boligmappa-import)            │
+                                         │  └─ Cron hvert 15. min → agenter, opprydding│
                                          └──────────────────────────────────────────┘
 ```
 
@@ -39,6 +59,21 @@ Kjører i sin helhet på Cloudflare: Workers, D1, R2, Workers AI og Cron Trigger
 - **Agent-runtime** (`worker/agent/runtime.ts`) kjører verktøyløkken mot Claude Messages API med strømming, adaptive thinking, effort-styring og prompt caching. Hele meldingshistorikken lagres i Claude-format i D1, slik at samtaler kan fortsettes.
 - **Artifacts** vises i en `sandbox="allow-scripts"`-iframe (opaque origin) med streng CSP uten nettverkstilgang. All data går via `postMessage` til appen, som gjør kallene med brukerens tilgang. Endringer (f.eks. opprette oppgave) må bekreftes av brukeren.
 - **IFC** parses i nettleseren. Etasjer, rom og en elementindeks sendes til API-et, slik at agentene kan spørre mot modellen uten å parse IFC på serveren.
+
+### Dokumentsøk
+
+Søket (`searchDocuments` i `worker/services/documents.ts`) kombinerer to metoder og fletter resultatene med *Reciprocal Rank Fusion*:
+
+1. **Ordsøk** med SQLite FTS5 på tekstbitene. Godt på presise ord: produktnavn, NS-nummer, romnummer.
+2. **Semantisk søk**: hver tekstbit blir en vektor (Workers AI `@cf/baai/bge-m3`, 1024 dimensjoner) i Vectorize-indeksen `plank-docs`. Da finner «fukt i kjelleren» også en rapport som skriver «vanninntrenging».
+
+Slik holdes søket trygt og raskt:
+
+- Hver organisasjon har sitt eget navnerom i Vectorize. I tillegg slås alle semantiske treff opp på nytt i D1 med samme filter som ordsøket (`org_id`, sted, type, mappe og brukerens tilgang). Et treff fra indeksen vises aldri uten at D1 godkjenner det.
+- Svarer ikke Workers AI eller Vectorize innen 2,5 sekunder, brukes bare ordsøket.
+- Vektorene lages når dokumentet leses inn (`indexDocumentText`). Dokumenter som fantes fra før, eller der indekseringen feilet, tas av cron (`backfillDocumentVectors`).
+- Sletting av dokumenter og organisasjoner legger vektorene i køen `vector_purges`, som cron tømmer (`purgeVectors`).
+- Uten `VECTORIZE`-binding (f.eks. lokalt) er søket rent ordsøk. `/api/health` viser om semantisk søk er på.
 
 ## Kom i gang lokalt
 
@@ -55,6 +90,27 @@ npm run dev                          # app på http://localhost:5173, API på :8
 - `npm run dev` kjører Workeren uten Cloudflare-tilkobling (`--local`). Workers AI (PDF/Office-uttrekk) krever `wrangler login` og `npm run dev:api:remote`. Lokalt faller Plank tilbake til Claude for PDF og bilder.
 - Vil du teste uten Claude-nøkkel? `npm run mock:claude` og sett `ANTHROPIC_BASE_URL=http://localhost:8788` i `.dev.vars`.
 - Etter innlogging: velg **Last inn demodata** på oversikten for to eiendommer med dokumenter, komponenter, oppgaver, en levende side og en IFC-modell.
+- Andre merker lokalt: åpne f.eks. `http://mappa.localhost:5173` eller `http://leie.localhost:5173` (vertsnavnet avgjør merket).
+
+## Tester
+
+```bash
+npm run build     # Worker-testene trenger dist/client
+npm test          # alle tester (Vitest)
+npm run test:watch
+```
+
+Testene krever Node 22 (som resten av prosjektet). Worker-testene kjører i workerd via `@cloudflare/vitest-plugin`, med en ekte D1-database der alle migrasjonene er kjørt. CI kjører dem på hver push.
+
+| Fil | Hva den sikrer |
+|---|---|
+| `test/worker/isolation.test.ts` | Ingen kan lese, endre eller slette data i en annen organisasjon. En angriper prøver rundt 60 endepunkter med ID-er fra offerets organisasjon. Testen sjekker statuskode, at svaret ikke lekker data, og at radene er uendret. Den sjekker også at man ikke kan koble egne data til en annen organisasjons bygg eller mapper. |
+| `test/worker/auth.test.ts` | Sesjoner (falske, utløpte, blokkerte brukere, utlogging), CSRF-vern, innloggingslenker (hash, engangs, utløp, rate limit), roller, lesetilgang, tidsbegrenset og avgrenset tilgang, plattformadmin og sikkerhetsheadere. |
+| `test/worker/perf.test.ts` | Antall databasespørringer per side holder seg likt når datamengden vokser (fanger N+1), og holder seg under et budsjett. Alle tabeller med `org_id` har en indeks som starter med `org_id`. |
+| `test/worker/search.test.ts` | Hybridsøket med falsk Workers AI og Vectorize: treff på mening, fletting med ordsøk, at treff fra andre organisasjoner og utenfor brukerens tilgang stoppes, fallback når AI feiler, backfill og sletting av vektorer. |
+| `test/static/org-id.test.ts` | Leser all SQL i `worker/` og flagger spørringer mot org-tabeller uten `org_id`. Eksisterende funn ligger i `org-id-baseline.json`. Nye funn feiler testen og må enten fikses eller vurderes og legges til med `UPDATE_BASELINE=1 npx vitest run --project kode`. |
+
+Nye endepunkter med `:id` bør legges til i `CASES` i `isolation.test.ts`, og nye sider i `PAGES` i `perf.test.ts`.
 
 ## Deploy til Cloudflare
 
@@ -62,18 +118,23 @@ npm run dev                          # app på http://localhost:5173, API på :8
 npx wrangler login
 npx wrangler d1 create plank              # kopier database_id inn i wrangler.jsonc
 npx wrangler r2 bucket create plank-files
+npx wrangler vectorize create plank-docs --dimensions=1024 --metric=cosine
+npx wrangler queues create plank-boligmappa
 
 # Hemmeligheter
 npx wrangler secret put ANTHROPIC_API_KEY
 npx wrangler secret put RESEND_API_KEY
+# ved behov: STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, BOLIGMAPPA_CLIENT_SECRET, LAFT_TOKEN_KEY, BOLIGMAPPA_MS_KEY
 
 # Juster vars i wrangler.jsonc: APP_URL, EMAIL_FROM (verifisert domene i Resend), ALLOWED_EMAIL_DOMAINS
 npm run deploy                            # bygger, migrerer D1 og deployer
 ```
 
-Legg deretter på eget domene under *Workers & Pages → plank → Settings → Domains & Routes*, og oppdater `APP_URL`.
+Legg deretter på eget domene under *Workers & Pages → plank → Settings → Domains & Routes*, og oppdater `APP_URL`. Leie har egen konfigurasjon (`wrangler.leie.jsonc`) og deployes med `npm run deploy:leie`.
 
-**Automatisk deploy fra GitHub:** `.github/workflows/ci.yml` typesjekker og bygger på hver push/PR, og deployer fra `main` når repoet har hemmelighetene `CLOUDFLARE_API_TOKEN` (mal: *Edit Cloudflare Workers* + D1-rettigheter) og `CLOUDFLARE_ACCOUNT_ID`.
+Vectorize-indeksen må finnes før deploy. Den kan ikke endre dimensjon i etterkant, så bytte av embedding-modell krever en ny indeks. Eksisterende dokumenter indekseres automatisk av cron etter første deploy, noen om gangen.
+
+**Automatisk deploy fra GitHub:** `.github/workflows/ci.yml` typesjekker, bygger og kjører testene på hver push/PR, og deployer fra `main` når repoet har hemmelighetene `CLOUDFLARE_API_TOKEN` (mal: *Edit Cloudflare Workers* + D1-rettigheter) og `CLOUDFLARE_ACCOUNT_ID`.
 
 ### Konfigurasjon
 
@@ -87,6 +148,14 @@ Legg deretter på eget domene under *Workers & Pages → plank → Settings → 
 | `ALLOWED_EMAIL_DOMAINS` | var | Kommaseparert liste – begrenser hvem som kan registrere seg (inviterte kommer alltid inn) |
 | `DEV_MODE` | var | `true` viser innloggingslenken uten e-post. Må være `false` i produksjon |
 | `ANTHROPIC_BASE_URL` | var | Valgfri – for mock/proxy |
+| `ADMIN_EMAILS` | var | Kommaseparert liste over plattformadministratorer |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | secret | Betaling. `STRIPE_PRICE_ID_*` (var) angir prisene per plan, måned og år |
+| `BOLIGMAPPA_CLIENT_ID`, `BOLIGMAPPA_CLIENT_SECRET`, `BOLIGMAPPA_TOKEN_HOST`, `BOLIGMAPPA_API_BASE_URL` | secret/var | Boligmappa-integrasjonen |
+| `BOLIGMAPPA_MS_URL`, `BOLIGMAPPA_MS_KEY` | var/secret | Valgfri – kommunekø og tilgangsforespørsler via boligmappa-ms |
+| `LAFT_TOKEN_KEY` | secret | 32 byte base64 (`openssl rand -base64 32`) – krypterer LAFT-tokens i D1 |
+| `LAFT_ID_URL` | var | Valgfri – LAFT ID (standard `https://id.laft.io`) |
+
+Bindinger i `wrangler.jsonc`: `DB` (D1), `FILES` (R2), `AI` (Workers AI), `VECTORIZE` (Vectorize), `BROWSER` (Browser Rendering), `BOLIGMAPPA_QUEUE` (Queues) og `ASSETS`.
 
 ## Agenter
 
@@ -122,7 +191,7 @@ Ressurser: `portfolio.tree`, `properties.list`, `buildings.get`, `components.lis
 
 ## Sikkerhet
 
-- Alle data er skilt per organisasjon (`org_id` på hver spørring) og krever medlemskap.
+- Alle data er skilt per organisasjon (`org_id` på hver spørring) og krever medlemskap. Dette testes automatisk, både ved å angripe API-et og ved å lese SQL-koden (se [Tester](#tester)).
 - Sesjonscookie er `HttpOnly`, `Secure` og `SameSite=Lax`. Alle muterende kall krever headeren `X-Plank` (CSRF-vern via CORS-preflight).
 - Innloggingslenker lagres kun som SHA-256-hash, er engangs og utløper etter 15 minutter. Rate limit per e-post.
 - Opplastede HTML/SVG/XML-filer serveres som nedlasting med `CSP: sandbox`.
@@ -135,9 +204,10 @@ Ressurser: `portfolio.tree`, `properties.list`, `buildings.get`, `components.lis
 
 - **Lange agentkjøringer** strømmes direkte fra Workeren. Lukkes fanen midt i et svar, fullføres det i inntil ~30 sekunder i bakgrunnen. Neste steg er å flytte kjøringen til Durable Objects (evt. Cloudflare Agents SDK) for gjenopptakbare kjøringer.
 - **Store filer:** opplasting går via Workeren (maks ~95 MB). For store IFC-filer bør vi bruke R2 multipart/presigned upload.
-- **Søk** er fulltekst (FTS5). Semantisk søk med Vectorize + embeddings er et naturlig neste steg.
+- **Søk:** semantisk søk dekker de første 200 tekstbitene per dokument. Ordsøket dekker hele dokumentet.
 - **IFC-viewer** lager én mesh per element – fint opp til noen titalls tusen elementer. For større modeller: BatchedMesh eller That Open Engine (fragments).
-- Ideer: BCF-støtte, QR-koder på komponenter for avviksmelding fra mobil, import fra FDV-systemer (f.eks. via TFM/NS 3451-eksport), deling av artifacts med eksterne, SSO (Entra ID).
+- **Kundedata:** eksport av alle data for en organisasjon og automatisk sletting 90 dager etter oppsigelse (som lovet i personvernerklæringen) mangler fortsatt som egne funksjoner.
+- Ideer: BCF-støtte, import fra FDV-systemer (f.eks. via TFM/NS 3451-eksport), SSO (Entra ID).
 
 ## Prosjektstruktur
 
@@ -146,13 +216,16 @@ worker/            Cloudflare Worker (API, agent-runtime, cron)
   agent/           runtime, verktøy, prompts, maler, tidsplan
   routes/          HTTP-ruter
   services/        forretningslogikk (deles av ruter og agentverktøy)
-  lib/             Claude-klient, e-post, dokumentbehandling, auth, DB-hjelpere
+  lib/             Claude-klient, e-post, dokumentbehandling, vektorer, auth, betaling, integrasjoner
 src/               React-app
+  pages/           sider (inkl. legal.tsx: personvern, vilkår, databehandleravtale)
   features/chat/   agentpanel og samtalevisning
   features/artifacts/  sandkasse + window.plank-bro
   features/ifc/    IFC-viewer og import
-shared/types.ts    delte typer
+shared/            delte typer, merker (brand.ts) og juridiske opplysninger (legal.ts)
 migrations/        D1-skjema
+test/worker/       tester som kjører i workerd mot D1
+test/static/       statisk analyse av SQL
 public/samples/    demo-IFC (generert med scripts/make-sample-ifc.py)
 scripts/           wasm-kopiering, mock av Claude, IFC-generator
 ```

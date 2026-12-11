@@ -1913,8 +1913,8 @@ export async function fetchAddedBuildings(env: Env, orgId: string, actor: BmActo
   return false;
 }
 
-/** Bygg og løse boenheter som kan tas inn, med det som allerede ligger i porteføljen først */
-async function importableBmns(env: Env, orgId: string): Promise<{ picks: string[]; overQuota: number; limit: number }> {
+/** Bygg og løse boenheter som kan tas inn. `actionable` er hvor mange av dem som har noe nytt å hente. */
+async function importableBmns(env: Env, orgId: string): Promise<{ picks: string[]; actionable: number; overQuota: number; limit: number }> {
   // Bygg fra tilgangslistene uten adresse og uten dokumenter ville blitt tomme bygg uten navn. Med adresse tas de inn,
   // så kunden ser bygget og at vi venter på dokumentene fra Boligmappa.
   const buildings = await all<{ bmn: string; imported: number }>(
@@ -1925,20 +1925,42 @@ async function importableBmns(env: Env, orgId: string): Promise<{ picks: string[
      )) ORDER BY b.name`,
     orgId,
   );
-  const looseUnits = await all<{ bmn: string }>(
+  const looseUnits = await all<{ bmn: string; imported: number }>(
     env.DB,
-    `SELECT u.bmn FROM bm_units u WHERE u.org_id = ? AND NOT EXISTS (
+    `SELECT u.bmn, EXISTS (SELECT 1 FROM properties p WHERE p.org_id = u.org_id AND p.boligmappa_key = u.estate_key) AS imported
+     FROM bm_units u WHERE u.org_id = ? AND NOT EXISTS (
        SELECT 1 FROM bm_buildings b WHERE b.org_id = u.org_id AND (b.bmn = u.building_bmn OR (u.building_number IS NOT NULL AND b.building_number = u.building_number))
      ) ORDER BY u.name`,
     orgId,
   );
+  // Eiere med dokumenter som venter. Dokumenter på en boenhet hentes via bygget den hører til.
+  const waiting = await all<{ pick: string }>(
+    env.DB,
+    `SELECT DISTINCT CASE WHEN d.owner_kind = 'building' THEN d.owner_bmn ELSE COALESCE((
+       SELECT b.bmn FROM bm_buildings b WHERE b.org_id = d.org_id AND (b.bmn = u.building_bmn OR (u.building_number IS NOT NULL AND b.building_number = u.building_number)) LIMIT 1
+     ), 'unit:' || d.owner_bmn) END AS pick
+     FROM bm_documents d LEFT JOIN bm_units u ON d.owner_kind = 'unit' AND u.org_id = d.org_id AND u.bmn = d.owner_bmn
+     WHERE d.org_id = ? AND d.imported_document_id IS NULL AND d.error IS NULL`,
+    orgId,
+  );
+  const hasWaiting = new Set(waiting.map((w) => w.pick));
   const used = await first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM buildings WHERE org_id = ?`, orgId);
   const limit = await buildingLimit(env, orgId);
   const free = Math.max(0, limit - (used?.n ?? 0));
   const done = buildings.filter((b) => b.imported).map((b) => b.bmn);
   const fresh = buildings.filter((b) => !b.imported).map((b) => b.bmn);
+  const units = looseUnits.map((u) => ({ pick: `unit:${u.bmn}`, imported: Boolean(u.imported) }));
+  // Taket på 200 per steg må ikke fylles av bygg som allerede er inne, ellers blir resten aldri hentet.
+  // Nye bygg innenfor kvoten først, så det som har dokumenter som venter, så nye boenheter og til slutt resten.
+  const fresher = new Set([
+    ...fresh.slice(0, free),
+    ...done.filter((b) => hasWaiting.has(b)),
+    ...units.filter((u) => hasWaiting.has(u.pick)).map((u) => u.pick),
+    ...units.filter((u) => !u.imported).map((u) => u.pick),
+  ]);
   return {
-    picks: [...done, ...fresh.slice(0, free), ...looseUnits.map((u) => `unit:${u.bmn}`)].slice(0, 200),
+    picks: [...new Set([...fresher, ...done, ...units.map((u) => u.pick)])].slice(0, 200),
+    actionable: fresher.size,
     overQuota: Math.max(0, fresh.length - free),
     limit,
   };
@@ -2426,11 +2448,13 @@ async function runTransferStep(env: Env, job: Extract<BoligmappaJob, { kind: "tr
   const importing = { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p), deferProcessing: true as const };
 
   if (source.building_count > counts.buildings) {
-    const { picks } = await importableBmns(env, job.orgId);
-    if (picks.length > 0) {
+    // Uten noe nytt å hente ville et steg gått med til å gå gjennom 200 bygg som allerede er inne, og listene ville stått.
+    const { picks, actionable } = await importableBmns(env, job.orgId);
+    if (picks.length > 0 && actionable > 0) {
       const res = await importSelection(env, job.orgId, job.actor, picks, importing);
       const after = await importedCounts(env, job.orgId);
-      const progressed = after.buildings > counts.buildings || res.importedDocuments > 0 || res.remainingDocuments > 0;
+      // Dokumenter som venter uten at noe ble hentet eller skal prøves igjen, er ikke fremgang. Da går vi videre med listene.
+      const progressed = after.buildings > counts.buildings || res.importedDocuments > 0 || (res.remainingDocuments > 0 && res.retryInMs != null);
       if (progressed && !res.message) {
         await touchSource(env, job.orgId);
         return next(followDelay(res.importedDocuments, res.retryInMs, after.buildings > counts.buildings));
@@ -2451,10 +2475,10 @@ async function runTransferStep(env: Env, job: Extract<BoligmappaJob, { kind: "tr
 
   if (source.status !== "ready") {
     if (source.phase === "documents" && counts.buildings > 0 && (await hasImportableNow(env, job.orgId))) {
-      const { picks } = await importableBmns(env, job.orgId);
-      if (picks.length > 0) {
+      const { picks, actionable } = await importableBmns(env, job.orgId);
+      if (picks.length > 0 && actionable > 0) {
         const res = await importSelection(env, job.orgId, job.actor, picks, importing);
-        if (!res.message || res.remainingDocuments > 0 || res.importedDocuments > 0) {
+        if (res.importedDocuments > 0 || res.retryInMs != null) {
           await touchSource(env, job.orgId);
           return next(followDelay(res.importedDocuments, res.retryInMs, false));
         }

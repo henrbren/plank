@@ -43,7 +43,7 @@ export async function createPdfReport(env: Env, orgId: string, input: ReportInpu
   const hasPlace = Boolean(loc.property_id || loc.building_id);
   const [org, place] = await Promise.all([
     first<{ name: string }>(env.DB, `SELECT name FROM orgs WHERE id = ?`, orgId),
-    hasPlace ? describeLocation(env, loc) : Promise.resolve(""),
+    hasPlace ? describeLocation(env, orgId, loc) : Promise.resolve(""),
   ]);
   const orgName = org?.name ?? "";
   const date = new Date();
