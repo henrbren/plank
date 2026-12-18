@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import type { ModelContext } from "@shared/ifc";
 import type { Document, IfcSummary } from "@shared/types";
-import { useAgentPanel, useFocus, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
+import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { useLeaseModules } from "@/lib/modules";
 import { formatBytes, formatNumber } from "@/lib/format";
 import { Button, cn, ErrorState, IconButton, Loading, Menu, MenuItem, useConfirm, useToast } from "@/components/ui";
@@ -31,7 +31,7 @@ import { ConnectModel } from "./ConnectModel";
 import { Explorer } from "./Explorer";
 import { ModelActions, placeOfSelection, Selection } from "./ModelDetails";
 import { ModelWork } from "./ModelWork";
-import { viewParams, connectModel, normalize, roomTone, serviceDue, type Item, type Layer, type Storey, type ElementInfo, type RoomTone, typeLabel } from "./model";
+import { viewParams, connectModel, normalize, roomTone, serviceDue, workView, type Item, type Layer, type Storey, type ElementInfo, type RoomTone, typeLabel } from "./model";
 import { IfcViewer } from "./viewer";
 
 export default function ModelPage() {
@@ -45,15 +45,6 @@ export default function ModelPage() {
 
 export function EmbeddedModel({ id }: { id: string }) {
   const doc = useOrgQuery<Document>(`/documents/${id}`);
-  const { setFocus } = useFocus();
-  const building = doc.data?.building_id;
-  const label = doc.data?.building_name;
-  useEffect(
-    () => () => {
-      if (building) setFocus({ type: "building", id: building, label: label ?? undefined });
-    },
-    [building, label, setFocus],
-  );
   if (doc.error) return <ErrorState error={doc.error} />;
   return doc.data ? <ModelWorkspace key={id} doc={doc.data} embedded /> : <Loading />;
 }
@@ -167,7 +158,6 @@ function ModelWorkspace({ doc, embedded }: { doc: Document; embedded?: boolean }
     () => ({ documentId: doc.id, elementId: selectedId, storey: (selected?.storey || floor?.name)?.slice(0, 200) }),
     [doc.id, selectedId, selected?.storey, floor?.name],
   );
-  useSetFocus(target?.type ?? "document", target?.id ?? doc.id, (target?.label ?? selected?.label ?? floor?.name ?? doc.title).slice(0, 200), bim);
   const today = new Date().toLocaleDateString("sv-SE");
   const base = `/o/${orgId}`;
   const parent = doc.building_id ? `${base}/buildings/${doc.building_id}?tab=bim` : `${base}/documents`;
@@ -354,6 +344,29 @@ function ModelWorkspace({ doc, embedded }: { doc: Document; embedded?: boolean }
   const filtered = !!(search || type || floorFilter || plan || separate || selected || layer !== "all");
   const spaceCount = useMemo(() => model.items.filter((i) => i.space).length, [model]);
   const workAvailable = !!context.data && (!selected || !!target) && (!floor || !!site.floor || !!target);
+  const visibleFloors = floorFilter ? storeys.filter((s) => !hidden.has(s.id)).map((s) => s.name).join(", ") : "";
+  const activeWork = workAvailable && doc.building_id && (selected || tab === "work") ? workView(work, layer, today) : undefined;
+  useSetFocus(target?.type ?? "document", target?.id ?? doc.id, target?.label ?? selected?.label ?? floor?.name ?? doc.title, bim, {
+    kind: activeWork?.kind ?? "bim",
+    filters: {
+      tab: selected ? "element" : tab,
+      ...(doc.building_id && { building_id: doc.building_id }),
+      ...(visibleFloors && { storey: visibleFloors }),
+      ...(type && { ifc_type: type }),
+      ...(search.trim() && { q: search.trim() }),
+      ...activeWork?.filters,
+    },
+    summary: [
+      plan ? "Plantegning" : "3D",
+      ...(visibleFloors && !floor ? [visibleFloors] : []),
+      ...(type ? [typeLabel(type)] : []),
+      ...(search.trim() ? [`«${search.trim()}»`] : []),
+      ...(activeWork?.summary ?? []),
+    ],
+    count: activeWork?.count ?? (scene && !selected && (type || search) ? scope.matches.length : undefined),
+    rowIds: activeWork?.rowIds,
+    loading: !scene && !error,
+  });
   const inspect = () => {
     setTab("model");
     setShowPanel(true);

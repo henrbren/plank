@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { focusSchema } from "../agent/workspace";
 import { agentErrorText } from "../agent/history";
 import { runTurn, titleFrom } from "../agent/runtime";
 import type { AgentRow } from "../agent/tools";
@@ -15,19 +16,6 @@ import { newId, now, parseJson } from "../lib/util";
 import type { ChatEvent, Conversation, FocusContext, StoredMessage } from "../../shared/types";
 
 export const conversations = new Hono<AppEnv>();
-
-const focusSchema = z
-  .object({
-    type: z.enum(["org", "property", "building", "part", "floor", "room", "document", "component", "task", "artifact"]),
-    id: z.string().max(64).optional(),
-    label: z.string().max(200).optional(),
-    bim: z.object({
-      documentId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
-      elementId: z.number().int().positive().optional(),
-      storey: z.string().max(200).optional(),
-    }).optional(),
-  })
-  .nullish();
 
 /** Egne samtaler, og planlagte kjøringer for dem som ser hele porteføljen */
 const visibleSql = () => (isLimited() ? "cv.user_id = ?" : "(cv.user_id = ? OR cv.source = 'schedule')");

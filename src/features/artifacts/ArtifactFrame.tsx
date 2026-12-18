@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import { useEffectiveTheme } from "@/lib/app";
+import { useEffectiveTheme, useFocusView } from "@/lib/app";
+import { artifactView } from "./view";
 import { entityPath, resolvePlankHref } from "@/lib/format";
 import { TASK_PRIORITIES, TASK_STATUSES, TASK_TYPES, type TaskPriority, type TaskStatus, type TaskType } from "@shared/types";
 import { Button, Modal } from "@/components/ui";
@@ -110,6 +111,7 @@ function bridgeScript(parentOrigin: string, context: Record<string, unknown>) {
   window.plank = {
     context: ${JSON.stringify(context)},
     query: (resource, params) => call("query", resource, params),
+    setView: (params) => parent.postMessage({ __plank: true, kind: "view", params }, PARENT),
     action: (name, params) => call("action", name, params),
     open: (type, id, element) => parent.postMessage({ __plank: true, kind: "open", type, id, element }, PARENT),
   };
@@ -206,6 +208,8 @@ export function ArtifactFrame({
   const qc = useQueryClient();
   const theme = useEffectiveTheme();
   const ref = useRef<HTMLIFrameElement>(null);
+  const [view, setView] = useState<ReturnType<typeof artifactView>>();
+  useFocusView(orgId && !shareToken ? view : undefined, artifactId);
   const [confirmAction, setConfirmAction] = useState<{ name: string; params: Record<string, unknown>; resolve: (ok: boolean) => void } | null>(null);
   const pendingAction = useRef(false);
   // Navigasjonsvakt: srcdoc lastes nøyaktig én gang. Flere load-hendelser betyr at siden har navigert
@@ -217,6 +221,7 @@ export function ArtifactFrame({
   const onLoad = () => {
     loads.current += 1;
     if (loads.current <= 1) return;
+    setView(undefined);
     onRuntimeError?.("Siden forsøkte å navigere bort fra Plank og ble stoppet.");
     if (remounts.current < 2) {
       remounts.current += 1;
@@ -323,6 +328,10 @@ export function ArtifactFrame({
       if (!frame || e.source !== frame || loads.current > 1) return;
       const d = e.data as { __plank?: boolean; kind?: string; element?: number; id?: number | string; name?: string; params?: Record<string, unknown>; type?: string; message?: string };
       if (!d?.__plank) return;
+      if (d.kind === "view") {
+        if (orgId && !shareToken) setView(artifactView(d.params));
+        return;
+      }
       if (d.kind === "open" && d.type && typeof d.id === "string") {
         if (!orgId || shareToken) return;
         const id = d.id;

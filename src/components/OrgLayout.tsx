@@ -112,7 +112,7 @@ export function OrgLayout() {
         limited: Boolean(org.limited),
       }}
     >
-      <FocusProvider>
+      <FocusProvider key={org.id}>
         <AgentPanelProvider orgId={org.id}>
           <Shell />
         </AgentPanelProvider>

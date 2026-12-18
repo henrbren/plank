@@ -14,7 +14,7 @@ type AgentWithLabel = Agent & { schedule_label: string };
 export function AgentsPage() {
   const { orgId, isAdmin } = useOrg();
   const manage = isAdmin;
-  useSetFocus("org");
+  useSetFocus("org", undefined, "Agenter");
   const agents = useOrgQuery<AgentWithLabel[]>("/agents");
   const panel = useAgentPanel();
   const [picker, setPicker] = useState(false);
@@ -173,7 +173,7 @@ export function AgentEditPage() {
   const [form, setForm] = useState<FormState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useSetFocus("org");
+  useSetFocus("org", undefined, isNew ? "Ny agent" : agent.data?.name ?? "Agent");
 
   useEffect(() => {
     if (form) return;

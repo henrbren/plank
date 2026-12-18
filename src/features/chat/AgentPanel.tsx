@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Crosshair,
   Download,
   Ellipsis,
   FileText,
@@ -26,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import type { Agent, ChatEvent, Conversation, FocusContext, Showcase, StoredMessage } from "@shared/types";
+import { activeFocus, focusSummary } from "@shared/workspace";
 import { api, ApiError, streamPost } from "@/lib/api";
 import { useAgentPanel, useFocus, useOrg, useOrgQuery } from "@/lib/app";
 import { useBrand } from "@/lib/brand";
@@ -74,6 +76,13 @@ function agentFace(agent: Agent, lease: boolean): { name: string; description: s
 }
 
 function suggestionsFor(focus: FocusContext, agent: Agent | undefined, lease: boolean): string[] {
+  const v = focus.view;
+  if (v && !v.loading && (v.selectedIds?.length || v.rowIds?.length) && agent?.template !== "hjelp") {
+    const which = v.selectedIds?.length ? "de markerte" : "disse";
+    if (v.kind === "tasks" && focus.type !== "task") return [`Hvilke av ${which} oppgavene bør vi ta først?`, "Oppsummer frister og ansvar i utvalget"];
+    if (v.kind === "components") return [`Hvilke av ${which} komponentene mangler dokumentasjon?`, "Hva forfaller først i utvalget?"];
+    if (v.kind === "documents" && focus.type !== "document") return [`Oppsummer ${which} dokumentene`, "Finn frister og avvik i utvalget"];
+  }
   const label = focus.label ? `«${focus.label}»` : "";
   if (focus.bim) {
     if (agent?.template === "sidebygger") return ["Lag en interaktiv romoversikt med lenker til 3D-modellen", "Lag en vedlikeholdsplan for dette bygget"];
@@ -229,7 +238,7 @@ export function AgentPanel() {
   const [error, setError] = useState<string | null>(null);
   const [paywall, setPaywall] = useState(false);
   const [text, setText] = useState("");
-  const [useContext, setUseContext] = useState(true);
+  const { includeContext: useContext, setIncludeContext: setUseContext } = panel;
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
@@ -251,10 +260,8 @@ export function AgentPanel() {
   const speech = useSpeech(setText);
   // Startspørsmål med det agentene fant i dokumentene, tilpasset bruksområdet
   const showcase = useOrgQuery<Showcase>(panel.open && !limited && !lease ? "/showcase" : null, { staleTime: 5 * 60_000 });
-  const personal = (focus.type === "org" || focus.type == null) && agent?.template === "fdv-assistent" ? showcase.data?.prompts : undefined;
-  const suggestions = useMemo(() => (personal?.length ? personal : suggestionsFor(focus, agent, lease)), [personal, focus, agent, lease]);
-
-  useEffect(() => setUseContext(true), [focus.type, focus.id]);
+  const personal = !focus.view && focus.type === "org" && agent?.template === "fdv-assistent" ? showcase.data?.prompts : undefined;
+  const suggestions = useMemo(() => (personal?.length ? personal : suggestionsFor(useContext ? focus : { type: "org" }, agent, lease)), [personal, focus, useContext, agent, lease]);
 
   // Last samtale
   const loadConversation = useCallback(
@@ -326,6 +333,15 @@ export function AgentPanel() {
     [panel],
   );
 
+  useEffect(() => {
+    if (panel.inputRequest) {
+      setShowHistory(false);
+      if (convData?.source === "schedule") newChat(convData.agent_id);
+      else requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+    // Bare ved et eksplisitt klikk på «Spør agenten».
+  }, [panel.inputRequest]);
+
   const openConversation = useCallback(
     (id: string) => {
       setShowHistory(false);
@@ -351,11 +367,11 @@ export function AgentPanel() {
   const uploading = attachments.some((a) => a.status === "uploading");
 
   const send = useCallback(
-    async (message: string, opts: { agentId?: string; newConversation?: boolean; conversationId?: string; withAttachments?: boolean } = {}) => {
+    async (message: string, opts: { agentId?: string; newConversation?: boolean; conversationId?: string; withAttachments?: boolean; context?: FocusContext | null } = {}) => {
       const done = opts.withAttachments ? attachments.filter((a) => a.status === "done" && a.id) : [];
       const typed = message.trim();
       const body = done.length ? `${typed || "Se på vedleggene."}\n\nVedlegg:\n${done.map((a) => `- [${a.name}](plank://document/${a.id})`).join("\n")}` : typed;
-      if (!body || streaming) return;
+      if (!body || streaming || abortRef.current) return;
       const targetAgent = opts.agentId ?? activeAgentId;
       if (!targetAgent) {
         setError("Ingen agent er valgt");
@@ -366,26 +382,32 @@ export function AgentPanel() {
       setPaywall(false);
       setShowHistory(false);
       stickToBottom.current = true;
-      const context: FocusContext | null = useContext && focus.type !== "org" ? focus : null;
+      const context = opts.context === undefined ? (useContext ? activeFocus(focus) : null) : opts.context;
 
       let convId = opts.newConversation || (opts.agentId && opts.agentId !== convData?.agent_id) ? null : panel.conversationId;
       if (convData?.source === "schedule") convId = null;
+      // Lås før første nettverkskall og behold låsen til samtalen er synkronisert.
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      setStreaming(true);
       try {
         if (opts.conversationId) {
-          const conv = await api<FullConversation>(`/orgs/${orgId}/conversations/${opts.conversationId}`);
+          const conv = await api<FullConversation>(`/orgs/${orgId}/conversations/${opts.conversationId}`, { signal: ctrl.signal });
           convId = conv.id;
           panel.setAgentId(conv.agent_id);
           setConvData(conv);
           panel.setConversationId(conv.id);
         } else if (!convId) {
-          const conv = await api<Conversation>(`/orgs/${orgId}/conversations`, { body: { agent_id: targetAgent } });
+          const conv = await api<Conversation>(`/orgs/${orgId}/conversations`, { body: { agent_id: targetAgent }, signal: ctrl.signal });
           convId = conv.id;
           panel.setAgentId(targetAgent);
           setConvData({ ...conv, messages: [] });
           panel.setConversationId(conv.id);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Kunne ikke starte samtale");
+        abortRef.current = null;
+        setStreaming(false);
+        if (!ctrl.signal.aborted) setError(err instanceof Error ? err.message : "Kunne ikke starte samtale");
         return;
       }
 
@@ -394,9 +416,6 @@ export function AgentPanel() {
       setPendingUser({ kind: "user", id: "pending", text: body, context });
       const turn: Item & { kind: "assistant" } = { kind: "assistant", id: "live", parts: [] };
       setLive({ ...turn });
-      setStreaming(true);
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
       let wrote = false;
 
       const update = (fn: (parts: Part[]) => void) => {
@@ -473,8 +492,6 @@ export function AgentPanel() {
           setLive({ ...turn });
         }
       } finally {
-        setStreaming(false);
-        abortRef.current = null;
         if (!openRef.current) panel.setUnread(true);
         if (document.hidden && !document.title.startsWith("● ")) document.title = `● ${document.title}`;
         // Synk med lagret samtale
@@ -485,6 +502,9 @@ export function AgentPanel() {
           setLive(turn.error ? { kind: "assistant", id: "err", parts: [], error: turn.error } : null);
         } catch {
           /* behold live-visning */
+        } finally {
+          abortRef.current = null;
+          setStreaming(false);
         }
         void qc.invalidateQueries({ queryKey: ["org", orgId, "/conversations"] });
         void qc.invalidateQueries({ queryKey: ["org", orgId, "/activation"] });
@@ -496,11 +516,11 @@ export function AgentPanel() {
 
   // Meldinger fra resten av appen («Spør agenten om …»)
   useEffect(() => {
-    if (!panel.pending || streaming || !agents.data) return;
-    const { text: t, opts } = panel.pending;
-    panel.clearPending();
-    void send(t, { agentId: opts.agentId, newConversation: opts.newConversation, conversationId: opts.conversationId });
-  }, [panel.pending, streaming, agents.data, panel, send]);
+    if (!panel.pending || streaming || abortRef.current || loadingConv || !agents.data) return;
+    const { text: t, opts, context, nonce } = panel.pending;
+    panel.clearPending(nonce);
+    void send(t, { ...opts, context });
+  }, [panel.pending, streaming, loadingConv, agents.data, panel, send]);
 
   // Vedlegg lagres i Dokumenter, på stedet brukeren ser på
   const attach = useCallback(
@@ -524,7 +544,7 @@ export function AgentPanel() {
   const lastUser = [...items].reverse().find((it): it is Item & { kind: "user" } => it.kind === "user");
   const lastAssistantId = [...items].reverse().find((it) => it.kind === "assistant")?.id;
   const retry = useCallback(() => {
-    if (lastUser) void send(lastUser.text);
+    if (lastUser) void send(lastUser.text, { context: lastUser.context });
   }, [lastUser, send]);
 
   const copy = useCallback((key: string, value: string) => {
@@ -665,7 +685,8 @@ export function AgentPanel() {
 
   if (!panel.open) return null;
 
-  const FocusIcon = ENTITY_ICONS[focus.type];
+  const FocusIcon = ENTITY_ICONS[focus.type] ?? Crosshair;
+  const summary = focusSummary(focus);
   const readOnly = convData?.source === "schedule";
   const tone = agent ? agentColor(agent.color) : null;
   const recent = (conversations.data ?? []).filter((c) => c.source === "chat" && c.id !== panel.conversationId).slice(0, 3);
@@ -999,14 +1020,15 @@ export function AgentPanel() {
               speech.listening ? "border-bad/60 ring-2 ring-bad/15" : "border-line-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15",
             )}
           >
-            {(focus.type !== "org" || attachments.length > 0) && (
+            {(activeFocus(focus) || attachments.length > 0) && (
               <div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-2">
-                {focus.type !== "org" &&
+                {activeFocus(focus) &&
                   (useContext ? (
-                    <span className="flex max-w-full items-center gap-1.5 rounded-md border border-line bg-panel px-1.5 py-0.5 text-[11.5px] text-ink-2" title="Agenten får vite hva du ser på">
-                      {FocusIcon && <FocusIcon className="size-3 text-muted" />}
-                      <span className="truncate">{focus.label ?? focus.type}</span>
-                      <button type="button" onClick={() => setUseContext(false)} className="text-muted hover:text-ink" aria-label="Fjern kontekst">
+                    <span className="flex max-w-full items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1 text-[12px] text-ink-2" title={summary.label}>
+                      <FocusIcon className="size-3.5 shrink-0 text-muted" />
+                      <span className="line-clamp-2 min-w-0 break-words">{summary.label}</span>
+                      {summary.count && <span className="shrink-0 font-medium text-accent" aria-live="polite">{summary.count}</span>}
+                      <button type="button" onClick={() => setUseContext(false)} className="shrink-0 text-muted hover:text-ink" aria-label="Fjern kontekst">
                         <X className="size-3" />
                       </button>
                     </span>
@@ -1017,7 +1039,7 @@ export function AgentPanel() {
                       className="flex max-w-full items-center gap-1.5 rounded-md border border-dashed border-line px-1.5 py-0.5 text-[11.5px] text-muted hover:border-line-strong hover:text-ink"
                     >
                       <Plus className="size-3" />
-                      <span className="truncate">Bruk {focus.label ?? "siden"}</span>
+                      <span className="truncate">Bruk {summary.label}</span>
                     </button>
                   ))}
                 {attachments.map((a) => (

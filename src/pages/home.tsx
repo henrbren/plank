@@ -18,7 +18,7 @@ import { JoinRequests } from "@/features/access/DomainAccess";
 
 export function HomePage() {
   const { orgId, org, me, isAdmin, canEdit, limited } = useOrg();
-  useSetFocus("org", undefined, org.name);
+  useSetFocus("org", undefined, `Oversikt · ${org.name}`);
   const overview = useOrgQuery<OrgOverview & { today: string }>("/overview");
   const agents = useOrgQuery<Agent[]>("/agents");
   const artifacts = useOrgQuery<Artifact[]>("/artifacts");

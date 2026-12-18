@@ -43,6 +43,7 @@ import { CollectionOverview } from "./Overview";
 import { SuggestDocumentsModal, SuggestFoldersModal } from "./suggest";
 import { TagChip, TagFormModal, TagPicker, type TagState } from "./tags";
 import { DocumentViewer } from "./Viewer";
+import { documentFocus } from "./focus";
 import {
   AI_LABEL,
   SORTS,
@@ -791,7 +792,8 @@ export function DocumentExplorer() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const legacyProperty = params.get("eiendom");
-  const section = parseSection(params.get("vis") ?? (legacyProperty ? `property:${legacyProperty}` : null));
+  const sectionParam = params.get("vis") ?? (legacyProperty ? `property:${legacyProperty}` : null);
+  const section = useMemo(() => parseSection(sectionParam), [sectionParam]);
   const sKey = sectionKey(section);
   const tab: Tab = params.get("fane") === "oversikt" ? "overview" : "files";
   const viewerId = params.get("dok");
@@ -847,13 +849,19 @@ export function DocumentExplorer() {
     return () => clearTimeout(t);
   }, [q]);
 
-  // Nytt utvalg: tøm filtre og utvalg
+  // Filtrene gjelder bare innen samme seksjon.
   useEffect(() => {
-    setSelected(new Set());
     setKindFilter(null);
     setUnreadOnly(false);
+  }, [sKey, orgId]);
+
+  // Et nytt søk, filter eller fanebytte skal aldri arve en gammel markering.
+  const search = q.trim();
+  useLayoutEffect(() => {
+    setSelected((prev) => (prev.size ? new Set() : prev));
+    setActiveId(null);
     anchor.current = null;
-  }, [sKey]);
+  }, [sKey, orgId, tab, search, kindFilter, unreadOnly]);
 
   const searchPath = useMemo(() => {
     if (debounced.length < 2) return null;
@@ -887,16 +895,15 @@ export function DocumentExplorer() {
   const { shown, more, sentinel, showUpTo } = useProgressive(visible.length, `${sKey}|${kindFilter}|${unreadOnly}|${debounced}|${sort}|${view}|${tab}`);
   const shownRows = useMemo(() => visible.slice(0, shown), [visible, shown]);
 
-  const activeRow = activeId ? rows.find((r) => r.id === activeId) ?? null : null;
+  const activeRow = activeId && !selected.size ? visible.find((r) => r.id === activeId) ?? null : null;
+  const updating = search !== debounced || (searchPath !== null && (hitsQ.isLoading || hitsQ.isPlaceholderData));
+  // Ved bakgrunnsoppdatering kan filer bli slettet, flyttet eller falle ut av et AI-filter.
   useEffect(() => {
-    if (activeId && rowsQ.data && !rowsQ.data.some((r) => r.id === activeId)) setActiveId(null);
-  }, [activeId, rowsQ.data]);
-  // Fjern valgte dokumenter som ikke finnes lenger
-  useEffect(() => {
-    if (!rowsQ.data || selected.size === 0) return;
-    const ids = new Set(rowsQ.data.map((r) => r.id));
+    if (updating || !rowsQ.data || (!selected.size && !activeId)) return;
+    const ids = new Set(visible.map((r) => r.id));
+    if (activeId && !ids.has(activeId)) setActiveId(null);
     if ([...selected].some((id) => !ids.has(id))) setSelected((cur) => new Set([...cur].filter((id) => ids.has(id))));
-  }, [rowsQ.data, selected]);
+  }, [rowsQ.data, selected, visible, updating, activeId]);
 
   const currentTag = section.type === "tag" ? tagsById.get(section.id) : undefined;
   const info = useMemo((): SectionInfo => {
@@ -951,11 +958,13 @@ export function DocumentExplorer() {
     }
   }, [section, tagsById, catalog, orgId, rows]);
 
-  useSetFocus(
-    activeRow ? "document" : section.type === "building" ? "building" : section.type === "property" ? "property" : "org",
-    activeRow?.id ?? (section.type === "building" || section.type === "property" ? section.id : undefined),
-    activeRow?.title ?? (section.type === "all" ? undefined : info.title),
+  const focusRows = tab === "overview" ? sectionRows : visible;
+  const focusLoading = !rowsQ.data || (section.type === "building" && catalogQ.isLoading) || (tab === "files" && updating);
+  const focus = useMemo(
+    () => documentFocus({ section, title: info.title, tab, rows: focusRows, selected, activeId, kindFilter, unreadOnly, q: search, sort, loading: focusLoading }),
+    [section, info.title, tab, focusRows, selected, activeId, kindFilter, unreadOnly, search, sort, focusLoading],
   );
+  useSetFocus(focus.type, focus.id, focus.label, undefined, focus.view);
 
   // ─── Navigasjon ────────────────────────────────────────────────────────────
 
@@ -1228,7 +1237,7 @@ export function DocumentExplorer() {
     snippet: snippets.get(row.id),
     selected: selected.has(row.id),
     selecting,
-    active: activeId === row.id,
+    active: activeRow?.id === row.id,
     canEdit,
     onPick,
     onCheck,
@@ -1589,7 +1598,10 @@ export function DocumentExplorer() {
         {selecting && (
           <div className={cn("pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3", panel.open ? "bottom-4" : "bottom-4 lg:bottom-20")}>
             <div className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-line bg-panel p-1.5 shadow-pop">
-              <span className="px-2 text-[13px] font-semibold whitespace-nowrap tabular-nums">{selected.size} valgt</span>
+              <span role="status" className="px-2 text-[13px] font-semibold whitespace-nowrap tabular-nums">{selected.size} av {visible.length} valgt</span>
+              <Button size="sm" icon={<Sparkles className="size-3.5 text-accent" />} onClick={panel.focusInput}>
+                Spør agenten
+              </Button>
               {selected.size < visible.length && (
                 <Button size="sm" variant="ghost" onClick={() => setSelected(new Set(visible.map((r) => r.id)))}>
                   Velg alle {visible.length}

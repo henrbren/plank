@@ -1159,8 +1159,31 @@ export interface AgentRun {
 
 // ─── Samtaler ────────────────────────────────────────────────────────────────
 
+export const VIEW_LABELS = {
+  components: "Komponenter", tasks: "Oppgaver", documents: "Dokumenter",
+  portfolio: "Portefølje", map: "Kart", desk: "Utleie", artifacts: "Sider", bim: "BIM",
+  boligmappa: "Boligmappa", laft: "LAFT", help: "Hjelp",
+} as const;
+
+/** Et øyeblikksbilde av listen, ikke et nytt søk i hele porteføljen. */
+export interface FocusView {
+  kind: keyof typeof VIEW_LABELS;
+  filters: Record<string, string>;
+  /** Lesbare betegnelser, f.eks. navnet på valgt mappe i stedet for ID. */
+  summary: string[];
+  /** Antall treff i visningen, også før alle er tegnet. */
+  count?: number;
+  /** Markerte rader prioriteres. Ellers brukes radene i visningsrekkefølge. */
+  selectedIds?: string[];
+  rowIds?: string[];
+  /** Utvalget er for stort til at vi kan sende nøyaktige ID-er. */
+  overflow?: number;
+  loading?: boolean;
+}
+
 /** Hva brukeren ser på i arbeidsflaten – sendes med hver melding */
 export interface FocusContext {
+  view?: FocusView;
   /** Åpent BIM-utsnitt, også når fokus er et rom eller en komponent i registeret. */
   bim?: { documentId: string; elementId?: number; storey?: string };
   type: "org" | "property" | "building" | "part" | "floor" | "room" | "document" | "component" | "task" | "artifact";

@@ -21,7 +21,7 @@ import {
   type TreeProperty,
 } from "@shared/types";
 import type { Document as SharedDocument } from "@shared/types";
-import { useOrg, useOrgApi, useOrgQuery } from "@/lib/app";
+import { useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { formatBytes } from "@/lib/format";
 import { Button, ButtonLink, Field, Input, Modal, Select, Textarea, useToast } from "./ui";
 
@@ -676,6 +676,12 @@ function TaskPhotos({ taskId }: { taskId: string }) {
   );
 }
 
+/** Kun en eksisterende, åpen oppgave tar fokus fra listen eller stedet bak dialogen. */
+export function TaskFocus({ task }: { task: Task }) {
+  useSetFocus("task", task.id, task.title);
+  return null;
+}
+
 export function TaskFormModal({ open, onClose, task, defaults }: { open: boolean; onClose: () => void; task?: Task; defaults?: Partial<LocationValue> & { component_id?: string; type?: string; description?: string } }) {
   const { orgId } = useOrg();
   const model = task?.description?.match(/\/o\/([\w-]+)\/models\/([\w-]+)\?element=([1-9]\d*)\b/);
@@ -719,6 +725,7 @@ export function TaskFormModal({ open, onClose, task, defaults }: { open: boolean
         }
       }}
     >
+      {open && task && <TaskFocus task={task} />}
       <Field label="Tittel">
         <Input required autoFocus {...bind("title")} />
       </Field>

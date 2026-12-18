@@ -84,7 +84,7 @@ const BUFFERS = [
 
 const pad4 = (n: number) => (n + 3) & ~3;
 
-export function encodeView(view: ViewModel): Uint8Array {
+export function encodeView(view: ViewModel): Uint8Array<ArrayBuffer> {
   const json = new TextEncoder().encode(JSON.stringify(view.meta));
   let size = 4 + pad4(json.byteLength);
   for (const [key] of BUFFERS) size += 4 + pad4(view.buffers[key].byteLength);
@@ -119,8 +119,8 @@ export function decodeView(data: ArrayBuffer): ViewModel {
 }
 
 /** gzip via strømmer, så både nettleser og Worker kan bruke det */
-export async function gzip(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream("gzip"));
+export async function gzip(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const stream = new Blob([data]).stream().pipeThrough(new CompressionStream("gzip"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 

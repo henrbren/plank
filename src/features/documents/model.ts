@@ -1,20 +1,10 @@
 import type { CSSProperties } from "react";
 import { DOCUMENT_KINDS, TAG_COLORS, type DocumentAiState, type DocumentAiStatus, type DocumentKind, type DocumentPlace, type DocumentRow, type DocumentTag, type TagColor } from "@shared/types";
 import { useOrgQuery } from "@/lib/app";
+import type { Section } from "./focus";
+export type { Section } from "./focus";
 
 // ─── Utvalg (det som er valgt i sidepanelet) ────────────────────────────────
-
-export type Section =
-  | { type: "all" }
-  | { type: "recent" }
-  | { type: "ai" }
-  | { type: "untagged" }
-  | { type: "loose" }
-  | { type: "tag"; id: string }
-  | { type: "property"; id: string }
-  | { type: "building"; id: string }
-  | { type: "supplier"; id: string }
-  | { type: "kind"; kind: DocumentKind };
 
 /** Leser ?vis=. Tåler de gamle lenkene (building:ID, property:ID, loose:loose). */
 export function parseSection(vis: string | null | undefined): Section {

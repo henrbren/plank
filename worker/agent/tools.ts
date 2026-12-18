@@ -7,7 +7,8 @@ import { activityStatement } from "../lib/activity";
 import { all, first } from "../lib/db";
 import { emailConfigured, emailLayout, sendEmail } from "../lib/email";
 import { escapeHtml, parseJson, truncate } from "../lib/util";
-import { DOCUMENT_KINDS, TAG_COLORS, type DocumentPoint, type EntityLink, type ToolGroup } from "../../shared/types";
+import { DOCUMENT_KINDS, TAG_COLORS, type DocumentPoint, type EntityLink, type FocusView, type ToolGroup } from "../../shared/types";
+import { readView, VIEW_GROUP } from "./workspace";
 import { componentSchema, createComponent, getComponent, listComponents, updateComponent } from "../services/components";
 import { documentPatchSchema, listDocuments, locateInDocument, readDocumentForAgent, searchDocuments, updateDocument } from "../services/documents";
 import { createTag, getTag, linkDocuments, listTags, tagsByName, updateTag } from "../services/documentTags";
@@ -88,6 +89,7 @@ export interface AgentRow {
 }
 
 export interface ToolContext {
+  view?: FocusView;
   env: Env;
   orgId: string;
   agent: AgentRow;
@@ -1052,11 +1054,11 @@ const TOOLS: ToolDef[] = [
     label: () => "Leser siden",
     tool: {
       name: "get_artifact",
-      description: "Henter HTML for gjeldende versjon av en side.",
-      input_schema: { type: "object", properties: { artifact_id: str }, required: ["artifact_id"] },
+      description: "Henter HTML for en side. Oppgi version for å se versjonen i brukerens visning, ellers hentes den nyeste.",
+      input_schema: { type: "object", properties: { artifact_id: str, version: { ...int, minimum: 1 } }, required: ["artifact_id"] },
     },
     run: async (ctx, i) => {
-      const r = await getArtifactHtml(ctx.env, ctx.orgId, String(i.artifact_id));
+      const r = await getArtifactHtml(ctx.env, ctx.orgId, String(i.artifact_id), i.version);
       return {
         content: `${json({ id: r.artifact.id, title: r.artifact.title, version: r.version })}\n\n${r.html}`,
         summary: r.artifact.title,
@@ -1683,7 +1685,7 @@ const TOOLS: ToolDef[] = [
         content: json({
           empty: home.empty,
           kpis: home.kpis,
-          rows: home.rows.map((r) => ({ id: r.id, kind: r.kind, lane: r.laneLabel, title: r.title, place: r.place, money: r.moneyText, when: r.when, next: r.actionLabel, why: r.why })),
+          rows: home.rows.map((r) => ({ id: r.id, kind: r.kind, lane: r.laneLabel, lane_id: r.lane, tall: r.tall, title: r.title, place: r.place, money: r.moneyText, when: r.when, next: r.actionLabel, why: r.why })),
         }),
         summary: home.empty ? "Utleie er tom" : `${home.rows.length} saker i utleie`,
       };
@@ -1956,6 +1958,18 @@ export function toolsFor(groups: ToolGroup[], env?: Pick<Env, "BROWSER">): { too
     if (t.tool.name === "create_pdf_report" && !env?.BROWSER) continue;
     if (set.has(t.group) && toolAllowed(t.tool.name, access)) defs.set(t.tool.name, t);
   }
+  // Samme verktøydefinisjon gjennom hele samtalen. Tilgangen til den aktuelle listen sjekkes per kall.
+  const group = Object.values(VIEW_GROUP).find((g) => set.has(g));
+  if (group) defs.set("read_view", {
+    group,
+    label: () => "Leser utvalget",
+    tool: {
+      name: "read_view",
+      description: "Henter nøyaktig de markerte radene, ellers treffene i brukerens aktive liste, i skjermens rekkefølge. Inntil 100 om gangen. Bruk nextOffset for neste side. unavailable er antall utilgjengelige rader på denne siden. Eksterne kilder gir kun external_id.",
+      input_schema: { type: "object", properties: { offset: { ...int, minimum: 0 } }, additionalProperties: false },
+    },
+    run: (ctx, input) => readView(ctx, set, input.offset ?? 0),
+  });
   // Servertverktøy først, slik at cache-breakpointet kan ligge på siste klientverktøy
   const tools: (ClaudeTool | ServerTool)[] = [];
   if (set.has("web")) tools.push({ type: "web_search_20260209", name: "web_search", max_uses: 5 });

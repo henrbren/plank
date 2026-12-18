@@ -37,7 +37,7 @@ function longDate(iso: string): string {
 
 export function AccessPage() {
   const { me, isAdmin, org } = useOrg();
-  useSetFocus("org");
+  useSetFocus("org", undefined, "Tilganger");
   const members = useOrgQuery<Member[]>("/members");
   const call = useOrgApi();
   const toast = useToast();

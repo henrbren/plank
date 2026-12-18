@@ -177,17 +177,28 @@ Verktøy gis per gruppe (velges i agentinnstillingene):
 
 **Tidsplaner** (`daily@07:00`, `weekdays@07:00`, `weekly:1@07:00`, `monthly:1@07:00`, Oslo-tid) kjøres av Cron Trigger hvert 15. minutt. Hver kjøring blir en egen samtale med rapport, og sendes på e-post til varslingslisten.
 
+### Hva får agenten med seg?
+
+Over skrivefeltet ser du hvilken visning, hvilke filtre og hvor mange rader neste melding gjelder. I en liste betyr «disse» de markerte radene. Uten markering gjelder det trefflisten i den rekkefølgen du ser den. «Denne» kan vise til en åpen oppgave eller fil. Velg **Fjern kontekst** for å koble fra visningen. **Spør agenten** på en markering kobler den til igjen.
+
+Hver melding lagrer sitt eget utvalg, også når spørsmålet venter i kø. Modellen får en kort beskrivelse og kan hente radene med `read_view`. Verktøyet sjekker tilganger og leser oppdaterte data for de lagrede ID-ene. Det følger aldri nye treff inn i en gammel melding. Hver side har inntil 100 rader. `nextOffset` angir neste startposisjon, og `unavailable` teller rader som ikke lenger kan leses. Ved flere enn 10 000 ID-er må brukeren avgrense listen eller markere færre rader.
+
+Nye skjermer bruker `useSetFocus` for aktivt objekt og `useFocusView` for lister i en fane. Bruk de samme parameterne og radene som tabellen. Når fanen lukkes, får den underliggende skjermen automatisk fokus igjen. Se `shared/workspace.ts`, `src/lib/rowSelection.ts` og `worker/agent/workspace.ts`.
+
 ## `window.plank` – API for artifacts
 
 ```js
 const komponenter = await plank.query("components.list", { building_id, service_due_before: "2026-12-31" });
 const oppgaver    = await plank.query("tasks.list", { status: "open" });
+plank.setView({ kind: "tasks", filters: { status: "open" }, rowIds: oppgaver.map(t => t.id), selectedIds: [] });
 await plank.action("tasks.create", { title: "Bytt filter", type: "vedlikehold" }); // brukeren bekrefter
 plank.open("component", id);  // navigerer i Plank
 plank.context                 // { orgName, artifactId, buildingId, propertyId, theme }
 ```
 
 Ressurser: `portfolio.tree`, `properties.list`, `buildings.get`, `components.list`, `tasks.list`, `documents.list`, `documents.search`, `ifc.models`, `ifc.elements`. Full beskrivelse står i `worker/agent/prompts.ts` (det er samme tekst som agentene får).
+
+Kall `plank.setView` hver gang en liste med `tasks`, `components` eller `documents` endres. Send ID-ene til synlige treff i rekkefølge og bare markeringer blant disse. Kall `plank.setView(null)` mens du henter nye treff eller når listen lukkes. Delingslenker ignorerer utvalget. Plank beholder selv hvilken side og versjon som er åpen.
 
 ## Sikkerhet
 

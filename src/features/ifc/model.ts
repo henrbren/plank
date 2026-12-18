@@ -1,4 +1,5 @@
 import type { ModelContext } from "@shared/ifc";
+import type { FocusView } from "@shared/types";
 
 /** Ta med det valgte stedet mellom byggfanen og full visning. */
 export function viewParams(elementId?: number, storey?: string) {
@@ -167,6 +168,23 @@ export type Model = ReturnType<typeof connectModel>;
 
 export function serviceDue(c: Equipment, today: string) {
   return Boolean(c.next_service_at && c.next_service_at <= today);
+}
+
+/** Bare det aktive arbeidslaget har én type FDV-rad. Modellens express-ID-er hører til i BIM-fokuset. */
+export function workView(work: Work, layer: Layer, today: string): FocusView | undefined {
+  if (layer === "all") return undefined;
+  const rows = layer === "service" ? work.components.filter((c) => serviceDue(c, today)) : work[layer];
+  return {
+    kind: layer === "pages" ? "artifacts" : layer === "service" ? "components" : layer,
+    filters: {
+      layer,
+      ...(layer === "tasks" && { status: "open" }),
+      ...(layer === "service" && { service_due_before: today }),
+    },
+    summary: layer === "service" ? ["Service i dag og på overtid"] : layer === "tasks" ? ["Åpne"] : [],
+    count: rows.length,
+    rowIds: rows.map((row) => row.id),
+  };
 }
 
 export function roomTone(item: Item, work: Work, today: string): RoomTone {

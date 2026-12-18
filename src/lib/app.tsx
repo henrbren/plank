@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
-import type { FocusContext, Me, OrgSummary } from "@shared/types";
+import type { FocusContext, FocusView, Me, OrgSummary } from "@shared/types";
+import { activeFocus, normalizeView, resolveFocus, type FocusLayer } from "@shared/workspace";
 import { api } from "./api";
 
 // ─── Sesjon ──────────────────────────────────────────────────────────────────
@@ -60,16 +61,32 @@ export function useOrgApi() {
 
 // ─── Fokus: hva brukeren ser på (sendes som kontekst til agenten) ───────────
 
-interface FocusCtx {
-  focus: FocusContext;
-  setFocus: (f: FocusContext) => void;
+interface Registry {
+  register: (key: string, layer: FocusLayer) => () => void;
+  current: () => FocusContext;
 }
-const FocusCtxReact = createContext<FocusCtx | null>(null);
+const RegistryContext = createContext<Registry | null>(null);
+const FocusCtxReact = createContext<{ focus: FocusContext } | null>(null);
 
 export function FocusProvider({ children }: { children: ReactNode }) {
   const [focus, setFocus] = useState<FocusContext>({ type: "org" });
-  const value = useMemo(() => ({ focus, setFocus }), [focus]);
-  return <FocusCtxReact.Provider value={value}>{children}</FocusCtxReact.Provider>;
+  const registry = useMemo<Registry>(() => {
+    const layers = new Map<string, FocusLayer>();
+    const current = () => resolveFocus(layers.values());
+    return {
+      current,
+      register(key, layer) {
+        layers.set(key, layer);
+        setFocus(current());
+        return () => {
+          layers.delete(key);
+          setFocus(current());
+        };
+      },
+    };
+  }, []);
+  const value = useMemo(() => ({ focus }), [focus]);
+  return <RegistryContext.Provider value={registry}><FocusCtxReact.Provider value={value}>{children}</FocusCtxReact.Provider></RegistryContext.Provider>;
 }
 
 export function useFocus() {
@@ -78,12 +95,23 @@ export function useFocus() {
   return ctx;
 }
 
-/** Sider kaller denne for å sette fokus */
-export function useSetFocus(type: FocusContext["type"], id?: string, label?: string, bim?: FocusContext["bim"]) {
-  const { setFocus } = useFocus();
-  useEffect(() => {
-    setFocus({ type, id, label, bim });
-  }, [type, id, label, bim, setFocus]);
+function useLayer(layer?: FocusLayer) {
+  const registry = useContext(RegistryContext);
+  const key = useId();
+  // Filtre og radlister kan være nyopprettet ved hver rendering. Registrer bare endret innhold.
+  const signature = JSON.stringify(layer);
+  useLayoutEffect(() => {
+    if (layer) return registry?.register(key, layer);
+  }, [registry, key, signature]);
+}
+
+export function useSetFocus(type: FocusContext["type"], id?: string, label?: string, bim?: FocusContext["bim"], view?: FocusView) {
+  useLayer({ type, id, label: label?.slice(0, 200), bim, view: view && normalizeView(view) });
+}
+
+/** Legger en liste oppå stedets fokus så lenge fanen er åpen. */
+export function useFocusView(view?: FocusView, artifactId?: string) {
+  useLayer(view && { view: normalizeView(view), artifactId });
 }
 
 // ─── Agentpanel ──────────────────────────────────────────────────────────────
@@ -94,6 +122,7 @@ interface AskOptions {
   /** Fortsett i en samtale serveren allerede har laget (f.eks. et bygg fra studioet) */
   conversationId?: string;
 }
+type PendingQuestion = { text: string; opts: AskOptions; nonce: number; context: FocusContext | null };
 interface PanelCtx {
   open: boolean;
   setOpen: (v: boolean | ((p: boolean) => boolean)) => void;
@@ -103,8 +132,13 @@ interface PanelCtx {
   setAgentId: (id: string | null) => void;
   /** Åpner panelet og sender en melding */
   ask: (text: string, opts?: AskOptions) => void;
-  pending: { text: string; opts: AskOptions; nonce: number } | null;
-  clearPending: () => void;
+  /** Åpne skrivefeltet for aktivt utvalg, også når panelet allerede er synlig. */
+  focusInput: () => void;
+  inputRequest: number;
+  includeContext: boolean;
+  setIncludeContext: (enabled: boolean) => void;
+  pending: PendingQuestion | null;
+  clearPending: (nonce: number) => void;
   /** Et svar ble ferdig mens panelet var lukket */
   unread: boolean;
   setUnread: (v: boolean) => void;
@@ -128,10 +162,13 @@ function store(key: string, value: string | null) {
 }
 
 export function AgentPanelProvider({ orgId, children }: { orgId: string; children: ReactNode }) {
+  const registry = useContext(RegistryContext);
   const [open, setOpenState] = useState(() => stored("plank-panel") !== "closed" && window.innerWidth >= 1100);
   const [conversationId, setConv] = useState<string | null>(() => stored(`plank-conv-${orgId}`));
   const [agentId, setAgent] = useState<string | null>(() => stored(`plank-agent-${orgId}`));
-  const [pending, setPending] = useState<PanelCtx["pending"]>(null);
+  const [includeContext, setIncludeContext] = useState(true);
+  const [queue, setQueue] = useState<PendingQuestion[]>([]);
+  const pending = queue[0] ?? null;
   const [unread, setUnread] = useState(false);
   const nonce = useRef(0);
 
@@ -160,15 +197,26 @@ export function AgentPanelProvider({ orgId, children }: { orgId: string; childre
   const ask = useCallback(
     (text: string, opts: AskOptions = {}) => {
       setOpen(true);
-      setPending({ text, opts, nonce: ++nonce.current });
+      // Ta med valget «Fjern kontekst» ved klikk, også når spørsmålet må vente.
+      const context = includeContext && registry ? activeFocus(registry.current()) : null;
+      const question = { text, opts, nonce: ++nonce.current, context };
+      setQueue((prev) => [...prev, question]);
     },
-    [setOpen],
+    [setOpen, registry, includeContext],
   );
-  const clearPending = useCallback(() => setPending(null), []);
+  const [inputRequest, requestInput] = useState(0);
+  const focusInput = useCallback(() => {
+    setOpen(true);
+    setIncludeContext(true);
+    requestInput((n) => n + 1);
+  }, [setOpen]);
+  const clearPending = useCallback((id: number) => {
+    setQueue((prev) => (prev[0]?.nonce === id ? prev.slice(1) : prev));
+  }, []);
 
   const value = useMemo(
-    () => ({ open, setOpen, conversationId, setConversationId, agentId, setAgentId, ask, pending, clearPending, unread, setUnread }),
-    [open, setOpen, conversationId, setConversationId, agentId, setAgentId, ask, pending, clearPending, unread],
+    () => ({ open, setOpen, focusInput, inputRequest, conversationId, setConversationId, agentId, setAgentId, ask, includeContext, setIncludeContext, pending, clearPending, unread, setUnread }),
+    [open, setOpen, focusInput, inputRequest, conversationId, setConversationId, agentId, setAgentId, ask, includeContext, pending, clearPending, unread],
   );
   return <PanelContext.Provider value={value}>{children}</PanelContext.Provider>;
 }

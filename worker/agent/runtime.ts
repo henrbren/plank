@@ -7,6 +7,7 @@ import { newId, now, parseJson, truncate } from "../lib/util";
 import type { ChatEvent, FocusContext, ToolGroup } from "../../shared/types";
 import { productOfApp } from "../lib/brand";
 import { buildSystemPrompt, contextBlock } from "./prompts";
+import { VIEW_GROUP } from "./workspace";
 import { allowedGroups, executeTool, resolveScope, toolLabel, toolsFor, type AgentRow, type ToolContext } from "./tools";
 import { currentAccess, sees } from "../lib/access";
 
@@ -194,7 +195,10 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
     env.DB.prepare(`UPDATE conversations SET running_since = ? WHERE id = ? AND running_since IS NOT NULL`).bind(now(), conversationId).run().catch(() => undefined);
 
   // Brukermelding
-  const ctxText = contextBlock(opts.context, await focusDetail(env, orgId, opts.context));
+  const toolCtx: ToolContext = { env, orgId, agent, conversationId, user: opts.user, scope, view: opts.context?.view };
+  const viewGroup = toolCtx.view && VIEW_GROUP[toolCtx.view.kind];
+  const canRead = !!viewGroup && allowedGroups(groups).includes(viewGroup);
+  const ctxText = contextBlock(opts.context, await focusDetail(env, orgId, opts.context), canRead);
   const userContent: Block[] = [
     { type: "text", text: ctxText },
     { type: "text", text: opts.text },
@@ -204,7 +208,6 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
   const rows = await all<StoredRow>(env.DB, `SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY rowid`, conversationId);
   const messages = buildHistory(rows);
 
-  const toolCtx: ToolContext = { env, orgId, agent, conversationId, user: opts.user, scope };
   let usage: ClaudeUsage = {};
   let finalText = "";
   let toolCalls = 0;

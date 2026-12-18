@@ -6,13 +6,20 @@ import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/li
 import { formatDateTime, timeAgo } from "@/lib/format";
 import { Badge, Button, EmptyState, ErrorState, Field, IconButton, Input, Loading, Menu, MenuItem, Modal, PageHeader, Textarea, cn, useConfirm, useToast } from "@/components/ui";
 import { ArtifactFrame } from "@/features/artifacts/ArtifactFrame";
-import { PlacePickerModal, placeOf, placePath } from "@/features/places/PlacePages";
+import { PlacePickerModal, placeOf, placePath, useArtifactFocus } from "@/features/places/PlacePages";
 import { ShareModal, shareUrl } from "@/features/share/ShareModal";
 
 export function ArtifactsPage() {
   const { orgId } = useOrg();
-  useSetFocus("org");
   const list = useOrgQuery<Artifact[]>("/artifacts");
+  useSetFocus("org", undefined, "Sider", undefined, {
+    kind: "artifacts",
+    filters: {},
+    summary: [],
+    count: list.data?.length,
+    rowIds: list.data?.map((a) => a.id),
+    loading: list.isLoading,
+  });
   const agents = useOrgQuery<Agent[]>("/agents");
   const panel = useAgentPanel();
   const [create, setCreate] = useState(false);
@@ -135,7 +142,7 @@ export function ArtifactPage() {
   const [version, setVersion] = useState<number | null>(null);
   const shownVersion = version ?? meta.data?.current_version ?? null;
   const html = useOrgQuery<{ html: string; version: number }>(meta.data && shownVersion ? `/artifacts/${id}/html?version=${shownVersion}` : null);
-  useSetFocus("artifact", id, meta.data?.title);
+  useArtifactFocus(meta.data, shownVersion, meta.isLoading || html.isLoading);
   const [full, setFull] = useState(false);
   const [code, setCode] = useState(false);
   const [share, setShare] = useState(false);
@@ -147,7 +154,7 @@ export function ArtifactPage() {
   useEffect(() => {
     setVersion(null);
     setRuntimeError(null);
-  }, [meta.data?.current_version]);
+  }, [id, meta.data?.current_version]);
 
   if (meta.isLoading) return <Loading />;
   if (meta.error) return <ErrorState error={meta.error} />;

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { AlertTriangle, ArrowLeft, Box, Check, ChevronDown, ExternalLink, Ghost, Layers, Maximize, Minus, PanelRight, Plus, RotateCcw, Scan, Search, X } from "lucide-react";
 import type { Federation } from "@shared/ifc";
-import { useOrg, useOrgQuery, useSetFocus } from "@/lib/app";
+import { useFocusView, useOrg, useOrgQuery, useSetFocus } from "@/lib/app";
 import { formatBytes, formatNumber } from "@/lib/format";
 import { Button, ButtonLink, cn, EmptyState, ErrorState, IconButton, Loading } from "@/components/ui";
 import { typeLabel } from "../model";
@@ -17,7 +17,12 @@ export default function FederatedPage() {
   const building = params.get("bygg");
   const query = building ? `building_id=${encodeURIComponent(building)}` : property ? `property_id=${encodeURIComponent(property)}` : null;
   const fed = useOrgQuery<Federation>(query ? `/ifc/federation?${query}` : null);
-  useSetFocus(building ? "building" : "property", building ?? property ?? undefined, fed.data ? `${fed.data.title} · samlet modell` : undefined);
+  useFocusView(!fed.data?.models.length ? {
+    kind: "bim",
+    filters: query ? Object.fromEntries(new URLSearchParams(query)) : {},
+    summary: ["Samlet modell", fed.data?.title ?? ""],
+    loading: fed.isLoading,
+  } : undefined);
   if (!query) return <ErrorState error={new Error("Velg en eiendom eller et bygg.")} />;
   if (fed.error && !fed.data) return <ErrorState error={fed.error} />;
   if (!fed.data) return <Loading />;
@@ -71,6 +76,7 @@ function FederatedWorkspace({ federation }: { federation: Federation }) {
     if (!container.current) return;
     const v = new FederatedViewer(container.current);
     setViewer(v);
+    setSelected(null); // Elementets plass i viseren kan ha endret seg ved ny innlasting.
     setLoaded(0);
     const abort = new AbortController();
     const last: Record<string, number> = {};
@@ -136,6 +142,34 @@ function FederatedWorkspace({ federation }: { federation: Federation }) {
   const busy = federation.models.length - ready - Object.values(status).filter((s) => s.state === "error").length;
   const far = viewer?.slots.filter((s) => s.offset > 2000) ?? [];
   const exteriorFallback = exterior && viewer && loaded > 0 && !viewer.hasExternal;
+  const floor = level != null ? levels[level]?.label : undefined;
+  const systemNames = systems ? systemList.filter((s) => systems.has(s.id)).map((s) => s.name) : [];
+  const searchTerm = !details && search.trim().length > 1 ? search.trim() : "";
+  // Samme express-ID kan finnes i flere modeller. Bruk alltid ID-ene fra valgt modellfil sammen.
+  const bim = details ? { documentId: details.modelId, elementId: details.expressID, storey: details.storey?.slice(0, 200) } : undefined;
+  useSetFocus(federation.building_id ? "building" : "property", federation.building_id ?? federation.property_id ?? undefined, federation.title, bim, {
+    kind: "bim",
+    filters: {
+      tab: "federation",
+      ...(preset && { preset: preset.id }),
+      categories: [...categories].join(","),
+      ...(systems && { systems: systemNames.join(", ") }),
+      ...(floor && { storey: floor }),
+      ...(hidden.size && { hidden_models: [...hidden].join(",") }),
+      ...(searchTerm && { q: searchTerm }),
+    },
+    summary: [
+      "Samlet modell",
+      ...(details ? [details.name || typeLabel(details.type), details.modelTitle] : []),
+      preset?.label ?? (categories.size ? `${categories.size} kategorier` : "Ingen kategorier"),
+      ...(systems ? [systemNames.join(", ") || "Ingen systemer"] : []),
+      ...(floor ? [floor] : []),
+      ...(hidden.size ? [`${hidden.size} skjult`] : []),
+      ...(searchTerm ? [`«${searchTerm}»`] : []),
+    ],
+    count: searchTerm ? results.length : undefined,
+    loading: busy > 0,
+  });
 
   const base = `/o/${orgId}`;
   const back = federation.building_id ? `${base}/buildings/${federation.building_id}?tab=bim` : `${base}/properties/${federation.property_id}`;

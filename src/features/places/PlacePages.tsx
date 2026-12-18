@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ExternalLink, LayoutDashboard, PanelTop, Sparkles } from "lucide-react";
 import { partLabel, type Artifact, type ArtifactPlaceType, type TreeProperty } from "@shared/types";
-import { useAgentPanel, useOrg, useOrgApi, useOrgQuery } from "@/lib/app";
+import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { useLeaseModules } from "@/lib/modules";
 import { ENTITY_PATHS } from "@/lib/format";
 import { Badge, Button, Checkbox, EmptyState, Field, Loading, Modal, Select, Tabs, useToast } from "@/components/ui";
@@ -55,10 +55,33 @@ export function usePageTab(tabs: Artifact[]) {
   return { active, open };
 }
 
+type ViewedArtifact = Pick<Artifact, "title" | "id" | "current_version" | "building_id" | "property_id" | "part_id" | "floor_id" | "room_id" | "place_label">;
+
+/** Samme side og sted enten siden åpnes alene, som fane på et sted eller i en modell. */
+export function useArtifactFocus(page: ViewedArtifact | undefined, version: number | null, loading: boolean) {
+  useSetFocus("artifact", page?.id, page?.title, undefined, {
+    kind: "artifacts",
+    filters: {
+      ...(version && { version: String(version) }),
+      ...(page?.property_id && { property_id: page.property_id }),
+      ...(page?.building_id && { building_id: page.building_id }),
+      ...(page?.part_id && { part_id: page.part_id }),
+      ...(page?.floor_id && { floor_id: page.floor_id }),
+      ...(page?.room_id && { room_id: page.room_id }),
+    },
+    summary: [
+      ...(page?.place_label ? [page.place_label] : []),
+      ...(version ? [version === page?.current_version ? `Versjon ${version}` : `Eldre versjon ${version} av ${page?.current_version}`] : []),
+    ],
+    loading,
+  });
+}
+
 /** En side vist inne i stedet, som fane */
-export function PlacePageView({ artifact }: { artifact: Pick<Artifact, "title" | "id" | "current_version" | "building_id" | "property_id" | "part_id" | "floor_id" | "room_id"> }) {
+export function PlacePageView({ artifact }: { artifact: ViewedArtifact }) {
   const { orgId, org } = useOrg();
   const html = useOrgQuery<{ html: string; version: number }>(`/artifacts/${artifact.id}/html?version=${artifact.current_version}`);
+  useArtifactFocus(artifact, artifact.current_version, html.isLoading);
   return (
     <div>
       <div className="mb-2 flex items-center justify-end gap-3 text-[12.5px] text-muted">

@@ -5,14 +5,16 @@ import { ModelLink } from "@/features/ifc/BuildingBim";
 import { QrModal } from "@/features/qr/QrModal";
 import type { Component, Document, Task, TreeProperty } from "@shared/types";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
+import { useListSelection, usePlaceTables } from "@/lib/rowSelection";
 import { formatDate } from "@/lib/format";
 import { ConditionBadge, ServiceBadge } from "@/components/domain";
 import { Button, Card, CardHeader, EmptyState, ErrorState, IconButton, Input, KeyValues, Loading, Menu, MenuItem, PageHeader, Select, useConfirm, useToast } from "@/components/ui";
 import { ComponentTable, DocumentTable, TaskTable } from "@/components/lists";
 import { ComponentFormModal, TaskFormModal, UploadModal } from "@/components/forms";
 
+const SERVICE_FILTER: Record<string, string> = { "0": "På overtid", "30": "Innen 30 dager", "90": "Innen 90 dager" };
+
 export function ComponentsPage() {
-  useSetFocus("org");
   const { canEdit } = useOrg();
   const [searchParams] = useSearchParams();
   const [q, setQ] = useState("");
@@ -23,8 +25,11 @@ export function ComponentsPage() {
   const params = new URLSearchParams();
   if (q.trim()) params.set("q", q.trim());
   if (building) params.set("building_id", building);
-  if (due) params.set("service_due_before", new Date(Date.now() + Number(due) * 864e5).toISOString().slice(0, 10));
-  const comps = useOrgQuery<Component[]>(`/components?${params}`, { placeholderData: (prev) => prev });
+  // API-et inkluderer sluttdatoen. Service som forfaller i dag er ikke på overtid.
+  if (due) params.set("service_due_before", new Date(Date.now() + (due === "0" ? -1 : Number(due)) * 864e5).toISOString().slice(0, 10));
+  const comps = useOrgQuery<Component[]>(`/components?${params}`);
+  const selection = useListSelection("components", params, comps, tree.data, due ? [SERVICE_FILTER[due]] : []);
+  useSetFocus(building ? "building" : "org", building || undefined, selection.buildingName);
 
   return (
     <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
@@ -45,7 +50,7 @@ export function ComponentsPage() {
           <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
           <Input className="pl-9" placeholder="Søk på navn, leverandør, produsent eller TFM …" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
-        <Select className="w-auto min-w-44" value={building} onChange={(e) => setBuilding(e.target.value)}>
+        <Select aria-label="Bygg" className="w-auto min-w-44" value={building} onChange={(e) => setBuilding(e.target.value)}>
           <option value="">Alle bygg</option>
           {tree.data?.map((p) => (
             <optgroup key={p.id} label={p.name}>
@@ -57,11 +62,9 @@ export function ComponentsPage() {
             </optgroup>
           ))}
         </Select>
-        <Select className="w-auto min-w-44" value={due} onChange={(e) => setDue(e.target.value)}>
+        <Select aria-label="Servicefrist" className="w-auto min-w-44" value={due} onChange={(e) => setDue(e.target.value)}>
           <option value="">All service</option>
-          <option value="0">På overtid</option>
-          <option value="30">Innen 30 dager</option>
-          <option value="90">Innen 90 dager</option>
+          {Object.entries(SERVICE_FILTER).map(([days, label]) => <option key={days} value={days}>{label}</option>)}
         </Select>
       </div>
       {comps.isLoading ? (
@@ -69,7 +72,7 @@ export function ComponentsPage() {
       ) : comps.isError ? (
         <ErrorState error={comps.error} />
       ) : comps.data?.length ? (
-        <ComponentTable components={comps.data} />
+        <ComponentTable components={comps.data} selection={selection} />
       ) : (
         <EmptyState icon={<Wrench className="size-5" />} title="Ingen komponenter" description="Registrer komponenter manuelt, fra IFC-modellen, eller la en agent hente dem fra dokumentasjonen." />
       )}
@@ -87,7 +90,7 @@ export function ComponentPage() {
   const panel = useAgentPanel();
   const { confirm, dialog } = useConfirm();
   const q = useOrgQuery<Component & { documents: Document[]; tasks: Task[] }>(`/components/${id}`);
-  useSetFocus("component", id, q.data?.name);
+  const tables = usePlaceTables("component", id, q.data?.name);
   const [modal, setModal] = useState<null | "edit" | "task" | "upload" | "qr">(null);
   const [openTask, setOpenTask] = useState<Task | null>(null);
 
@@ -159,7 +162,7 @@ export function ComponentPage() {
                 </Button>
               )}
             </div>
-            {c.tasks.length ? <TaskTable tasks={c.tasks} onOpen={setOpenTask} showBuilding={false} /> : <div className="text-[13px] text-muted">Ingen oppgaver for komponenten.</div>}
+            {c.tasks.length ? <TaskTable tasks={c.tasks} group={tables} onOpen={setOpenTask} showBuilding={false} /> : <div className="text-[13px] text-muted">Ingen oppgaver for komponenten.</div>}
           </div>
           <div>
             <div className="mb-3 flex items-center justify-between">
@@ -171,7 +174,7 @@ export function ComponentPage() {
               )}
             </div>
             {c.documents.length ? (
-              <DocumentTable documents={c.documents} showLocation={false} place={{ query: `component_id=${c.id}`, name: c.name }} />
+              <DocumentTable documents={c.documents} group={tables} showLocation={false} place={{ query: `component_id=${c.id}`, name: c.name }} />
             ) : (
               <EmptyState title="Ingen dokumentasjon knyttet til komponenten" description="Last opp produktdatablad og bruks- og vedlikeholdsanvisning." />
             )}

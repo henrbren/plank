@@ -2,7 +2,7 @@ import { useMemo, useState, type MouseEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ArrowUpRight, CircleHelp, Search, Sparkles } from "lucide-react";
 import type { HelpDetail, HelpIndex } from "@shared/types";
-import { useAgentPanel, useOrg, useOrgQuery } from "@/lib/app";
+import { useAgentPanel, useOrg, useOrgQuery, useSetFocus } from "@/lib/app";
 import { resolvePlankHref } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
 import { Button, ButtonLink, EmptyState, Input, Loading, PageHeader } from "@/components/ui";
@@ -35,6 +35,11 @@ export function HelpPage() {
     }
     return [...map.entries()];
   }, [articles]);
+
+  useSetFocus("org", undefined, undefined, undefined, {
+    kind: "help", filters: needle ? { q: q.trim() } : {}, summary: needle ? [`«${q.trim()}»`] : [],
+    count: help.data ? articles.length : undefined, loading: help.isLoading,
+  });
 
   if (help.isLoading) return <Loading />;
   if (help.isError || !help.data) {
@@ -102,6 +107,10 @@ export function HelpArticlePage() {
       if (!data?.can_view_shots || data.article.has_shot) return false;
       return 15_000;
     },
+  });
+
+  useSetFocus("org", undefined, detail.data?.article.title, undefined, {
+    kind: "help", filters: slug ? { slug } : {}, summary: [],
   });
 
   if (detail.isLoading) return <Loading />;

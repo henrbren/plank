@@ -25,7 +25,6 @@ function statusLine(point: PropertyMapPoint): string {
 
 export default function MapPage() {
   const { orgId } = useOrg();
-  useSetFocus("org", undefined, "Kart");
   const query = useOrgQuery<PropertyMap>("/portfolio/map", {
     refetchInterval: (q) => (q.state.data?.pending ? 3000 : false),
   });
@@ -38,6 +37,17 @@ export default function MapPage() {
   const [selected, setSelected] = useState<string | null>(null);
 
   const points = query.data?.points ?? [];
+  const active = points.find((point) => point.id === selected);
+  const placed = points.filter((point) => point.geo === "ok").length;
+  useSetFocus(active ? "property" : "org", active?.id, active?.name ?? "Kart", undefined, {
+    kind: "map",
+    filters: active ? { property_id: active.id } : {},
+    summary: active ? [statusLine(active)] : query.data ? [`${placed} på kartet`] : [],
+    count: query.data?.points.length,
+    rowIds: query.data?.points.map((point) => point.id),
+    selectedIds: active ? [active.id] : undefined,
+    loading: query.isLoading,
+  });
   pointsRef.current = points;
   selectedRef.current = selected;
 
@@ -116,7 +126,6 @@ export default function MapPage() {
   if (query.isLoading) return <Loading label="Laster kart …" />;
   if (query.error) return <ErrorState error={query.error} />;
   const data = query.data!;
-  const placed = data.points.filter((p) => p.geo === "ok").length;
   const base = `/o/${orgId}`;
 
   return (

@@ -34,16 +34,23 @@ export function DeskPage() {
   const [editId, setEditId] = useState<string | null>(null);
   const desk = useOrgQuery<DeskHome>("/desk");
   const overview = useOrgQuery<OrgOverview>(desk.data?.empty ? "/overview" : null);
-  useSetFocus("org", undefined, "Utleie");
+  const asked = params.get("tall");
+  const tall: DeskTall | null = asked && TALL.has(asked) ? (asked as DeskTall) : null;
+  const rows = (desk.data?.rows ?? []).filter((r) => tall ? r.tall.includes(tall) : r.lane !== "gap");
+  const active = desk.data?.kpis.find((k) => k.id === tall);
+  const editing = rows.find((r) => r.id === editId);
+  useSetFocus("org", undefined, editing?.title ?? "Utleie", undefined, {
+    kind: "desk",
+    filters: { ...(tall && { tall }), ...(editing && { case_id: editing.id }) },
+    summary: [active?.label ?? "Hele køen", ...(editing ? ["Redigerer leieforhold"] : [])],
+    count: desk.data ? rows.length : undefined,
+    loading: desk.isLoading,
+  });
 
   if (desk.isLoading || (desk.data?.empty && overview.isLoading)) return <Loading />;
   if (desk.error || !desk.data) return <ErrorState error={desk.error} />;
 
   const data = desk.data;
-  const asked = params.get("tall");
-  const tall: DeskTall | null = asked && TALL.has(asked) ? (asked as DeskTall) : null;
-  const rows = tall ? data.rows.filter((r) => r.tall.includes(tall)) : data.rows.filter((r) => r.lane !== "gap");
-  const active = data.kpis.find((k) => k.id === tall);
   const firstName = me.user.name?.split(" ")[0];
   const hour = new Date().getHours();
   const greeting = hour < 10 ? "God morgen" : hour < 17 ? "Hei" : "God kveld";
@@ -288,7 +295,12 @@ export function DeskCasePage() {
   const [edit, setEdit] = useState(false);
   const { remove, dialog } = useRemoveLease();
   const q = useOrgQuery<DeskCase>(caseId ? `/desk/cases/${encodeURIComponent(caseId)}` : null);
-  useSetFocus("org", undefined, q.data ? `saken «${q.data.title}» (${q.data.id}) i Utleie` : "Utleie");
+  useSetFocus("org", undefined, q.data?.title ?? "Utleie", undefined, {
+    kind: "desk",
+    filters: q.data ? { case_id: q.data.id, ...(q.data.buildingId && { building_id: q.data.buildingId }) } : {},
+    summary: q.data ? [q.data.laneLabel, q.data.place] : [],
+    loading: q.isLoading,
+  });
 
   if (q.isLoading) return <Loading />;
   if (q.error || !q.data) return <ErrorState error={q.error} />;

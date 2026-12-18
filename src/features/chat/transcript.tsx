@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode }
 import { useNavigate, useParams } from "react-router";
 import { Brain, Check, ChevronRight, CircleAlert, Crosshair, FileText, Globe, LoaderCircle, RotateCcw } from "lucide-react";
 import type { ContentBlock, DocumentPoint, EntityLink, FocusContext, StoredMessage } from "@shared/types";
+import { focusSummary } from "@shared/workspace";
 import { cn } from "@/components/ui";
 import { AgentAvatar, ENTITY_ICONS, agentColor } from "@/components/domain";
 import { entityPath, resolvePlankHref } from "@/lib/format";
@@ -20,6 +21,7 @@ export type Item = { kind: "user"; id: string; text: string; context: FocusConte
 const TOOL_LABELS: Record<string, (i: any) => string> = {
   search_documents: (i) => `Søker i dokumenter etter «${i.query ?? ""}»`,
   read_document: () => "Leser dokument",
+  read_view: () => "Leser utvalget",
   list_documents: () => "Lister dokumenter",
   update_document: () => "Oppdaterer dokument",
   list_document_tags: () => "Henter dokumentmappene",
@@ -451,16 +453,18 @@ function splitAttachments(text: string): { body: string; files: { name: string; 
 
 export function UserBubble({ item, color, actions }: { item: Item & { kind: "user" }; color?: string | null; actions?: ReactNode }) {
   const tone = color ? agentColor(color) : null;
-  const ContextIcon = item.context ? ENTITY_ICONS[item.context.type] : null;
+  const ContextIcon = item.context ? ENTITY_ICONS[item.context.type] ?? Crosshair : null;
+  const summary = item.context ? focusSummary(item.context) : null;
   const navigate = useNavigate();
   const { orgId } = useParams();
   const { body, files } = useMemo(() => splitAttachments(item.text), [item.text]);
   return (
     <div className="group/user flex flex-col items-end">
-      {item.context && item.context.type !== "org" && item.context.label && (
+      {summary && (
         <div className="mb-1 flex max-w-[88%] items-center gap-1 text-[11.5px] text-muted">
           {ContextIcon && <ContextIcon className="size-3 shrink-0" />}
-          <span className="truncate">{item.context.label}</span>
+          <span className="truncate" title={summary.label}>{summary.label}</span>
+          {summary.count && <span className="shrink-0">· {summary.count}</span>}
         </div>
       )}
       <div

@@ -4,7 +4,7 @@ import { ArrowUpRight, ChevronRight, ClipboardList, FileText, LayoutDashboard, L
 import { DOCUMENT_KINDS, TASK_PRIORITIES, TASK_STATUSES, type Task } from "@shared/types";
 import { useOrg, useOrgQuery } from "@/lib/app";
 import { formatDate } from "@/lib/format";
-import { TaskFormModal } from "@/components/forms";
+import { TaskFocus, TaskFormModal } from "@/components/forms";
 import { Button, cn, ErrorState, IconButton, KeyValues, Loading, Modal } from "@/components/ui";
 import { usePlaceViewer } from "@/features/documents/PlaceViewer";
 import { PlacePageView } from "@/features/places/PlacePages";
@@ -178,6 +178,7 @@ function ModelTask({ id, onClose }: { id: string; onClose: () => void }) {
   const t = task.data;
   return (
     <Modal open title={t?.title ?? "Oppgave"} onClose={onClose}>
+      {t && <TaskFocus task={t} />}
       {task.error ? (
         <ErrorState error={task.error} />
       ) : t ? (

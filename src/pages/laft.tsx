@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { Building2, CalendarDays, Check, FolderTree, KeyRound, TriangleAlert } from "lucide-react";
 import type { LaftBuilding, LaftDashboard, LaftDocumentNode, LaftStatus, LaftWorkOrderList } from "@shared/types";
-import { useAgentPanel, useOrg, useOrgApi, useOrgQuery } from "@/lib/app";
+import { useAgentPanel, useFocusView, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { formatDate } from "@/lib/format";
 import { Badge, Button, EmptyState, ErrorState, Input, Loading, PageHeader, Stat, Tabs, useConfirm, useToast } from "@/components/ui";
 import { LaftLoginForm } from "@/features/laft/LaftLogin";
@@ -18,9 +18,17 @@ export function LaftPage() {
   const panel = useAgentPanel();
   const { confirm, dialog } = useConfirm();
   const [params, setParams] = useSearchParams();
-  const tab = ((params.get("tab") as Tab) || "overview") as Tab;
+  const requested = params.get("tab");
+  const tab: Tab = requested === "buildings" || requested === "orders" || requested === "documents" ? requested : "overview";
   const setTab = (t: Tab) => setParams(t === "overview" ? {} : { tab: t }, { replace: true });
   const status = useOrgQuery<LaftStatus>("/laft");
+  const connected = status.data?.account?.status === "ok";
+  useSetFocus("org", undefined, "LAFT", undefined, {
+    kind: "laft",
+    filters: { tab: connected ? tab : "connection" },
+    summary: [connected ? "Oversikt" : "Tilkobling"],
+    loading: status.isLoading,
+  });
   const [busy, setBusy] = useState<string | null>(null);
 
   const refresh = () => qc.invalidateQueries({ queryKey: ["org", orgId] });
@@ -175,6 +183,14 @@ function GrantAgents() {
 function Overview({ status, onAsk }: { status: LaftStatus; onAsk: (q: string) => void }) {
   const dash = useOrgQuery<LaftDashboard>("/laft/dashboard");
   const orders = useOrgQuery<LaftWorkOrderList>("/laft/work-orders?status=open&past_due=1&first=8");
+  useFocusView({
+    kind: "laft",
+    filters: { tab: "overview", status: "open", past_due: "1", first: "8" },
+    summary: ["Oversikt", "Forfalte arbeidsordrer"],
+    loading: orders.isLoading,
+    count: orders.data?.items.length,
+    rowIds: orders.data?.items.map((o) => String(o.id)),
+  });
   const a = status.account!;
   return (
     <div className="space-y-6">
@@ -258,6 +274,17 @@ function Buildings() {
     const n = filter.trim().toLowerCase();
     return (list.data ?? []).filter((b) => !n || `${b.name} ${b.address ?? ""} ${b.city ?? ""}`.toLowerCase().includes(n));
   }, [list.data, filter]);
+
+  const expanded = shown.find((b) => b.id === openId);
+  const selectedIds = isAdmin ? shown.filter((b) => !b.plankBuildingId && picked.has(b.id)).map((b) => b.id) : [];
+  const hidden = isAdmin && filter.trim() ? picked.size - selectedIds.length : 0;
+  useFocusView({
+    kind: "laft",
+    filters: { tab: "buildings", ...(filter.trim() && { q: filter.trim() }), ...(expanded && { expanded_building: expanded.id }) },
+    summary: ["Bygg", filter.trim() && `«${filter.trim()}»`, expanded ? `Etasjer og rom i ${expanded.name}` : "", hidden > 0 ? `${hidden} valgt utenfor søket` : ""],
+    loading: list.isLoading,
+    ...(!list.isError && list.data && { count: shown.length, selectedIds, rowIds: shown.map((b) => b.id) }),
+  });
 
   const runImport = async () => {
     setBusy(true);
@@ -369,8 +396,23 @@ function BuildingRooms({ id }: { id: string }) {
 function Orders() {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("open");
-  const path = `/laft/work-orders?status=${status}&first=40${q.trim().length >= 2 ? `&q=${encodeURIComponent(q.trim())}` : ""}`;
-  const list = useOrgQuery<LaftWorkOrderList>(path);
+  const params = new URLSearchParams({ status, first: "40" });
+  const search = q.trim().length >= 2 ? q.trim() : "";
+  if (search) params.set("q", search);
+  const list = useOrgQuery<LaftWorkOrderList>(`/laft/work-orders?${params}`);
+  useFocusView({
+    kind: "laft",
+    filters: { tab: "orders", ...Object.fromEntries(params) },
+    summary: [
+      "Arbeidsordrer",
+      status === "open" ? "Åpne" : status === "closed" ? "Lukkede" : "Alle",
+      search && `«${search}»`,
+      list.data && list.data.total > list.data.items.length ? `${list.data.total} totalt` : "",
+    ],
+    loading: list.isLoading,
+    count: list.data?.items.length,
+    rowIds: list.data?.items.map((o) => String(o.id)),
+  });
   return (
     <div>
       <div className="mb-4 flex flex-wrap gap-2">
@@ -418,6 +460,16 @@ function Documents() {
   const { orgId } = useOrg();
   const path = building ? `/laft/documents?building=${encodeURIComponent(building)}${parent ? `&parent=${parent}` : ""}` : null;
   const nodes = useOrgQuery<LaftDocumentNode[]>(path);
+  const place = buildings.data?.find((b) => b.id === building);
+  useFocusView({
+    kind: "laft",
+    filters: { tab: "documents", ...(building && { laft_building_id: building }), ...(parent && { parent_id: String(parent) }) },
+    summary: ["Dokumenter", place?.name ?? "", building && stack.map((s) => s.name).join(" / ")],
+    loading: building ? nodes.isLoading : buildings.isLoading,
+    count: nodes.data?.length,
+    selectedIds: nodes.data?.filter((n) => !n.isFolder && picked.has(n.id)).map((n) => String(n.id)),
+    rowIds: nodes.data?.map((n) => String(n.id)),
+  });
 
   const open = (n: LaftDocumentNode) => {
     if (!n.isFolder) return;

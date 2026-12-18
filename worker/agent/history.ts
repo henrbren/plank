@@ -1,7 +1,7 @@
 import { ClaudeError, type ClaudeMessage } from "../lib/anthropic";
 
 /** Verktøysvar som er større enn dette kortes ned i forespørselen. Hele svaret ligger lagret. */
-const TOOL_RESULT_CAP = 24_000;
+export const TOOL_RESULT_CAP = 24_000;
 /**
  * Meldingene som sendes med, holdes under dette. Systemprompt og verktøy kommer i tillegg,
  * så ett kall får plass i kontekstvinduet og en lang samtale kan fortsette.

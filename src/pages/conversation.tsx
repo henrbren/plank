@@ -15,7 +15,7 @@ export function ConversationPage() {
   const navigate = useNavigate();
   const panel = useAgentPanel();
   const conv = useOrgQuery<Conversation & { messages: StoredMessage[] }>(`/conversations/${id}`);
-  useSetFocus("org");
+  useSetFocus("org", undefined, "Samtale");
 
   // Vanlige chatter åpnes i panelet
   useEffect(() => {

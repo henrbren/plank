@@ -3,8 +3,9 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import type { Federation } from "@shared/ifc";
 import { Blocks, Box, Building2, DoorOpen, Ellipsis, FileText, Layers, MapPin, Pencil, Plus, Printer, QrCode, Share2, Sparkles, Trash2, Upload } from "lucide-react";
 import { DOCUMENT_KINDS, partLabel, type Building, type BuildingPart, type Component, type Document, type DocumentBrief, type Floor, type Property, type Room, type Task } from "@shared/types";
-import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
+import { useAgentPanel, useFocusView, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { useLeaseModules } from "@/lib/modules";
+import { useListSelection, usePlaceTables, useRowSelection } from "@/lib/rowSelection";
 import { BuildingLeases } from "@/features/desk/edit";
 import { boenhetLabel, formatArea, formatDate } from "@/lib/format";
 import { Button, ButtonLink, Card, CardHeader, cn, EmptyState, ErrorState, IconButton, Input, KeyValues, Loading, Menu, MenuItem, PageHeader, Stat, Tabs, useConfirm } from "@/components/ui";
@@ -14,7 +15,7 @@ import { BuildingBim, ModelLink } from "@/features/ifc/BuildingBim";
 import { FloorplanModal } from "@/features/floorplan/FloorplanModal";
 import { PlaceCover, PlaceFrame } from "@/features/places/PlacePhoto";
 import { FloorStack, stackLayout } from "@/features/places/FloorStack";
-import { ComponentTable, DocumentTable, TableShell, TaskTable } from "@/components/lists";
+import { ComponentTable, DocumentTable, SelectionBar, SelectionCheckbox, TableShell, TaskTable } from "@/components/lists";
 import { PartShareModal, PartsShareAllModal } from "@/features/share/DocumentShare";
 import { QrBulkModal, QrModal } from "@/features/qr/QrModal";
 import { BoligmappaBuildingStatus } from "@/features/boligmappa/BuildingStatus";
@@ -62,7 +63,7 @@ export function PropertyPage() {
   const tasks = useOrgQuery<Task[]>(`/tasks?property_id=${id}`);
   const federation = useOrgQuery<Federation>(mods.drift ? `/ifc/federation?property_id=${id}` : null);
   const models = federation.data?.models.length ?? 0;
-  useSetFocus("property", id, q.data?.name);
+  const tables = usePlaceTables("property", id, q.data?.name);
   const panel = useAgentPanel();
   const [edit, setEdit] = useState(false);
   const [newBuilding, setNewBuilding] = useState(false);
@@ -150,7 +151,7 @@ export function PropertyPage() {
       {tasks.data && tasks.data.length > 0 && (
         <>
           <h2 className="mt-8 mb-3 text-[15px] font-semibold">Åpne oppgaver</h2>
-          <TaskTable tasks={tasks.data} onOpen={setOpenTask} />
+          <TaskTable tasks={tasks.data} group={tables} onOpen={setOpenTask} />
         </>
       )}
       <PlacePagesList place={{ type: "property", id: p.id }} name={p.name} />
@@ -199,7 +200,20 @@ export function BuildingPage() {
   const pages = usePlacePages({ type: "building", id: id! });
   const pageTab = usePageTab(pages.tabs);
   const view = pageTab.active ? null : tab;
-  useSetFocus("building", id, q.data?.name);
+  // Dokumenter, komponenter, oppgaver og åpnet modell registrerer eget utsnitt i den aktive fanen.
+  useSetFocus("building", id, q.data?.name, undefined, id && view === "artifacts" ? {
+    kind: "artifacts",
+    filters: { building_id: id },
+    summary: [],
+    count: pages.isLoading ? undefined : pages.pages.length,
+    rowIds: pages.isLoading ? undefined : pages.pages.map((a) => a.id),
+    loading: pages.isLoading,
+  } : id && (view === "overview" || view === "bim") ? {
+    kind: view === "bim" ? "bim" : "portfolio",
+    filters: { building_id: id, tab: view },
+    summary: view === "overview" ? ["Oversikt"] : [],
+    loading: q.isLoading,
+  } : undefined);
   const panel = useAgentPanel();
   const [modal, setModal] = useState<null | "edit" | "floor" | "plan" | "upload" | "ifc" | "component" | "task" | "part">(null);
   const [openTask, setOpenTask] = useState<Task | null>(null);
@@ -375,6 +389,7 @@ export function BuildingPage() {
 
       {view === "documents" && (
         <PlaceDocumentsLead
+          key={b.id}
           orgId={orgId}
           all
           name={b.name}
@@ -385,8 +400,8 @@ export function BuildingPage() {
           empty={canEdit && <Button onClick={() => setModal("upload")}>Last opp</Button>}
         />
       )}
-      {view === "components" && <BuildingComponents buildingId={b.id} onNew={() => setModal("component")} />}
-      {view === "tasks" && <BuildingTasks buildingId={b.id} onNew={() => setModal("task")} onOpen={setOpenTask} />}
+      {view === "components" && <BuildingComponents building={b} onNew={() => setModal("component")} />}
+      {view === "tasks" && <BuildingTasks building={b} onNew={() => setModal("task")} onOpen={setOpenTask} />}
       {view === "bim" && <BuildingBim key={b.id} buildingId={b.id} onUpload={() => setModal("ifc")} onPlan={() => setModal("plan")} />}
       {view === "artifacts" && <PlacePagesList place={{ type: "building", id: b.id }} name={b.name} showEmpty className="" />}
 
@@ -451,12 +466,29 @@ function PlaceDocumentsLead({
   const viewer = usePlaceViewer(query, name);
   const [search, setSearch] = useState("");
   const archiveUrl = `/o/${orgId}/documents?vis=${archive}`;
+  const needle = search.trim().toLowerCase();
+  const loaded = count > 0 ? docs.data ?? [] : [];
+  const rows = needle ? loaded.filter((d) => `${d.title} ${d.filename} ${DOCUMENT_KINDS[d.kind] ?? ""}`.toLowerCase().includes(needle)) : loaded;
+  // Boligmappa viser også rader før selve dokumentet finnes i Plank. Disse har ingen Plank-ID ennå.
+  const available = all ? rows.filter((d) => !d.incoming) : [];
+  const incoming = rows.length - available.length;
+  const selection = useRowSelection(`documents?${query}&q=${search.trim()}`, docs.isError ? undefined : available);
+  const selectable = selection.rowIds.length > 0;
+  useFocusView(all ? {
+    kind: "documents",
+    filters: { ...Object.fromEntries(new URLSearchParams(query)), ...(needle && { q: search.trim() }) },
+    summary: [
+      ...(needle ? [`«${search.trim()}»`] : []),
+      ...(incoming ? [`${incoming} hentes fra Boligmappa`] : []),
+      ...(loaded.length && loaded.length < count ? [`Søker i ${loaded.length} av ${count} dokumenter`] : []),
+    ],
+    count: docs.isLoading || docs.isError ? undefined : available.length,
+    ...(selection.selectedIds.length ? { selectedIds: selection.selectedIds } : { rowIds: docs.isLoading || docs.isError ? undefined : selection.rowIds }),
+    loading: docs.isLoading,
+  } : undefined);
   if (count === 0) {
     return <EmptyState title="Ingen dokumenter" description="Last opp FDV-dokumentasjon, produktdatablad, tegninger og rapporter." action={empty} />;
   }
-  const needle = search.trim().toLowerCase();
-  const loaded = docs.data ?? [];
-  const rows = needle ? loaded.filter((d) => `${d.title} ${d.filename} ${DOCUMENT_KINDS[d.kind] ?? ""}`.toLowerCase().includes(needle)) : loaded;
   const more = !all && count > rows.length;
   return (
     <section className={title ? "mb-8" : undefined}>
@@ -478,14 +510,20 @@ function PlaceDocumentsLead({
           <ButtonLink to={archiveUrl} variant="primary" size="sm">Åpne arkivet</ButtonLink>
         </div>
       )}
+      {selection.selectedIds.length > 0 && <SelectionBar selection={selection} />}
       {docs.isLoading && !rows.length ? (
         <p className="text-[13.5px] text-muted">Henter dokumenter …</p>
       ) : (
         <div className="overflow-hidden rounded-xl border border-line bg-panel">
+          {selectable && (
+            <div className="flex items-center border-b border-line bg-panel-2/40 text-[13px] text-muted">
+              <SelectionCheckbox selection={selection} label="Merk alle tilgjengelige dokumenter" showLabel />
+            </div>
+          )}
           {rows.map((doc) => {
             const date = formatDate(doc.created_at);
             const when = doc.incoming ? "Hentes fra Boligmappa" : [showBuilding ? doc.building_name : null, date !== "–" ? date : null].filter(Boolean).join(" · ");
-            return (
+            const link = (
               <Link
                 key={doc.id}
                 to={doc.incoming ? archiveUrl : doc.kind === "ifc" ? `/o/${orgId}/models/${doc.id}` : `${archiveUrl}&dok=${doc.id}`}
@@ -494,7 +532,7 @@ function PlaceDocumentsLead({
                   e.preventDefault();
                   viewer.open(doc.id);
                 }}
-                className="flex items-center gap-3 border-b border-line px-4 py-3 last:border-b-0 hover:bg-panel-2"
+                className={cn("flex items-center gap-3 py-3", selectable ? "min-w-0 flex-1 pr-4" : "border-b border-line px-4 last:border-b-0 hover:bg-panel-2")}
               >
                 <FileText className="size-4 shrink-0 text-muted" />
                 <span className="min-w-0 flex-1">
@@ -502,6 +540,13 @@ function PlaceDocumentsLead({
                   {when && <span className="block truncate text-[12.5px] text-muted">{when}</span>}
                 </span>
               </Link>
+            );
+            if (!selectable) return link;
+            return (
+              <div key={doc.id} className={cn("flex items-center border-b border-line last:border-b-0", selection.has(doc.id) ? "bg-accent-soft" : "hover:bg-panel-2")}>
+                {doc.incoming ? <span className="w-10 shrink-0" /> : <SelectionCheckbox selection={selection} id={doc.id} label={`Merk ${doc.title}`} />}
+                {link}
+              </div>
             );
           })}
           {all && needle && !rows.length && <p className="px-4 py-3 text-[13.5px] text-muted">Ingen dokumenter passer «{search.trim()}».</p>}
@@ -582,22 +627,26 @@ function BuildingDocuments({
   );
 }
 
-function BuildingComponents({ buildingId, onNew }: { buildingId: string; onNew: () => void }) {
+function BuildingComponents({ building, onNew }: { building: Building; onNew: () => void }) {
   const { canEdit } = useOrg();
-  const comps = useOrgQuery<Component[]>(`/components?building_id=${buildingId}`);
+  const params = new URLSearchParams({ building_id: building.id });
+  const comps = useOrgQuery<Component[]>(`/components?${params}`);
+  const selection = useListSelection("components", params, comps, building, []);
   if (comps.isLoading) return <Loading />;
   return (
     <>
       <SectionHead title="Komponenter" action={canEdit && <Button size="sm" icon={<Plus className="size-3.5" />} onClick={onNew}>Ny komponent</Button>} />
-      {comps.data?.length ? <ComponentTable components={comps.data} /> : <EmptyState title="Ingen komponenter" description="Registrer tekniske anlegg og utstyr – eller be Vedlikeholdsplanleggeren hente dem fra dokumentasjonen." action={canEdit ? <Button onClick={onNew}>Ny komponent</Button> : undefined} />}
+      {comps.data?.length ? <ComponentTable components={comps.data} selection={selection} /> : <EmptyState title="Ingen komponenter" description="Registrer tekniske anlegg og utstyr – eller be Vedlikeholdsplanleggeren hente dem fra dokumentasjonen." action={canEdit ? <Button onClick={onNew}>Ny komponent</Button> : undefined} />}
     </>
   );
 }
 
-function BuildingTasks({ buildingId, onNew, onOpen }: { buildingId: string; onNew: () => void; onOpen: (t: Task) => void }) {
+function BuildingTasks({ building, onNew, onOpen }: { building: Building; onNew: () => void; onOpen: (t: Task) => void }) {
   const { canEdit } = useOrg();
   const [status, setStatus] = useState("open");
-  const tasks = useOrgQuery<Task[]>(`/tasks?building_id=${buildingId}&status=${status}`);
+  const params = new URLSearchParams({ building_id: building.id, status });
+  const tasks = useOrgQuery<Task[]>(`/tasks?${params}`);
+  const selection = useListSelection("tasks", params, tasks, building, [status === "open" ? "Åpne" : status === "done" ? "Utførte" : "Alle"]);
   return (
     <>
       <SectionHead
@@ -617,7 +666,7 @@ function BuildingTasks({ buildingId, onNew, onOpen }: { buildingId: string; onNe
           </div>
         }
       />
-      {tasks.isLoading ? <Loading /> : tasks.data?.length ? <TaskTable tasks={tasks.data} onOpen={onOpen} showBuilding={false} /> : <EmptyState title="Ingen oppgaver" />}
+      {tasks.isLoading ? <Loading /> : tasks.data?.length ? <TaskTable tasks={tasks.data} onOpen={onOpen} showBuilding={false} selection={selection} /> : <EmptyState title="Ingen oppgaver" />}
     </>
   );
 }
@@ -726,7 +775,7 @@ export function PartPage() {
   const tasks = useOrgQuery<Task[]>(`/tasks?part_id=${id}&status=open`);
   const comps = useOrgQuery<Component[]>(mods.komponenter ? `/components?part_id=${id}` : null);
   const docs = useOrgQuery<Document[]>(mods.dokumenter ? `/documents?part_id=${id}` : null);
-  useSetFocus("part", id, q.data ? `${q.data.building_name} › ${partLabel(q.data)}` : undefined);
+  const tables = usePlaceTables("part", id, q.data ? `${q.data.building_name} › ${partLabel(q.data)}` : undefined);
   const panel = useAgentPanel();
   const [modal, setModal] = useState<null | "edit" | "child" | "component" | "task" | "upload" | "share">(null);
   const [openTask, setOpenTask] = useState<Task | null>(null);
@@ -852,7 +901,7 @@ export function PartPage() {
         {tasks.data && tasks.data.length > 0 && (
           <>
             <h2 className="mt-8 mb-3 text-[15px] font-semibold">Åpne oppgaver</h2>
-            <TaskTable tasks={tasks.data} onOpen={setOpenTask} showBuilding={false} />
+            <TaskTable tasks={tasks.data} group={tables} onOpen={setOpenTask} showBuilding={false} />
           </>
         )}
         {mods.komponenter && (
@@ -865,13 +914,13 @@ export function PartPage() {
                 </Button>
               )}
             </div>
-            {comps.data?.length ? <ComponentTable components={comps.data} /> : <div className="text-[13px] text-muted">Ingen komponenter registrert.</div>}
+            {comps.data?.length ? <ComponentTable components={comps.data} group={tables} /> : <div className="text-[13px] text-muted">Ingen komponenter registrert.</div>}
           </>
         )}
         {mods.dokumenter && docs.data && docs.data.length > 0 && (
           <>
             <h2 className="mt-8 mb-3 text-[15px] font-semibold">Dokumenter</h2>
-            <DocumentTable documents={docs.data} showLocation={false} place={{ query: `part_id=${p.id}`, name: label }} />
+            <DocumentTable documents={docs.data} group={tables} showLocation={false} place={{ query: `part_id=${p.id}`, name: label }} />
           </>
         )}
         <PlacePagesList place={{ type: "part", id: p.id }} name={label} showEmpty={canEdit} />
@@ -905,7 +954,7 @@ export function FloorPage() {
     }
   >(`/portfolio/floors/${id}`);
   const comps = useOrgQuery<Component[]>(`/components?floor_id=${id}`);
-  useSetFocus("floor", id, q.data ? `${q.data.building_name} › ${q.data.name}` : undefined);
+  const tables = usePlaceTables("floor", id, q.data ? `${q.data.building_name} › ${q.data.name}` : undefined);
   const [modal, setModal] = useState<null | "edit" | "room" | "component">(null);
   const [editRoom, setEditRoom] = useState<Room | null>(null);
   const del = useDelete(`/portfolio/floors/${id}`, "etasjen", `/o/${orgId}/buildings/${q.data?.building_id ?? ""}`);
@@ -1030,7 +1079,7 @@ export function FloorPage() {
               </Button>
             )}
           </div>
-          {comps.data?.length ? <ComponentTable components={comps.data} /> : <div className="text-[13px] text-muted">Ingen komponenter registrert.</div>}
+          {comps.data?.length ? <ComponentTable components={comps.data} group={tables} /> : <div className="text-[13px] text-muted">Ingen komponenter registrert.</div>}
         </>
       )}
       <PlacePagesList place={{ type: "floor", id: f.id }} name={`${f.building_name} › ${f.name}`} />
@@ -1115,7 +1164,7 @@ export function RoomPage() {
   const q = useOrgQuery<Room & { floor_name: string; building_name: string; property_id: string; part_name: string | null; part_number: string | null }>(`/portfolio/rooms/${id}`);
   const comps = useOrgQuery<Component[]>(`/components?room_id=${id}`);
   const docs = useOrgQuery<Document[]>(`/documents?room_id=${id}`);
-  useSetFocus("room", id, q.data ? `${q.data.number ? q.data.number + " " : ""}${q.data.name}` : undefined);
+  const tables = usePlaceTables("room", id, q.data ? `${q.data.number ? q.data.number + " " : ""}${q.data.name}` : undefined);
   const panel = useAgentPanel();
   const [modal, setModal] = useState<null | "edit" | "component" | "task">(null);
   const del = useDelete(`/portfolio/rooms/${id}`, "rommet", `/o/${orgId}/floors/${q.data?.floor_id ?? ""}`);
@@ -1179,13 +1228,13 @@ export function RoomPage() {
               </Button>
             )}
           </div>
-          {comps.data?.length ? <ComponentTable components={comps.data} showLocation={false} /> : <div className="text-[13px] text-muted">Ingen komponenter i rommet.</div>}
+          {comps.data?.length ? <ComponentTable components={comps.data} group={tables} showLocation={false} /> : <div className="text-[13px] text-muted">Ingen komponenter i rommet.</div>}
         </>
       )}
       {mods.dokumenter && docs.data && docs.data.length > 0 && (
         <>
           <h2 className="mt-8 mb-3 text-[15px] font-semibold">Dokumenter</h2>
-          <DocumentTable documents={docs.data} showLocation={false} place={{ query: `room_id=${r.id}`, name: `${r.number ? r.number + " " : ""}${r.name}` }} />
+          <DocumentTable documents={docs.data} group={tables} showLocation={false} place={{ query: `room_id=${r.id}`, name: `${r.number ? r.number + " " : ""}${r.name}` }} />
         </>
       )}
       <PlacePagesList place={{ type: "room", id: r.id }} name={`${r.number ? r.number + " " : ""}${r.name}`} />

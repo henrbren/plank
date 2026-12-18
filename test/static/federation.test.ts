@@ -87,7 +87,7 @@ describe("visningsformatet", () => {
       },
     };
     const packed = await gzip(encodeView(view));
-    const back = decodeView(await gunzip(new Blob([packed as BlobPart]).stream()));
+    const back = decodeView(await gunzip(new Blob([packed]).stream()));
     expect(back.meta).toEqual(view.meta);
     expect([...back.buffers.positions]).toEqual([...view.buffers.positions]);
     expect([...back.buffers.instMatrix]).toEqual([...view.buffers.instMatrix]);

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 import { ChevronLeft, ChevronRight, Crosshair, Download, FileText, FolderOpen, Info, PanelLeft, Share2, Sparkles, X } from "lucide-react";
 import type { Document, DocumentPoint, DocumentRow } from "@shared/types";
-import { useOrgQuery } from "@/lib/app";
+import { useOrgQuery, useSetFocus } from "@/lib/app";
 import { formatDate } from "@/lib/format";
 import { Button, ButtonLink, IconButton, cn } from "@/components/ui";
 import { AiWorking, Markdown } from "@/features/chat/transcript";
@@ -191,6 +191,8 @@ export function DocumentViewer({
   });
   const doc = detail.data?.id === activeId ? detail.data : null;
   const base = active ?? doc;
+  // Visningen kan ligge over arkivet, et sted eller BIM. Bare filen som er åpen har fokus.
+  useSetFocus("document", activeId, base?.title);
   const preview = base ? previewOf(base) : null;
   const hasText = Boolean(base?.text_chars) || base?.status === "ready";
   // Ren tekst leses best som formatert tekst; originalen er et klikk unna
@@ -455,6 +457,7 @@ export function DocumentViewer({
           }
         >
           <DocumentRail
+            key={activeId}
             orgId={orgId}
             askFocus={askFocus}
             doc={doc}

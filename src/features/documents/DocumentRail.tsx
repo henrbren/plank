@@ -215,6 +215,11 @@ export function DocumentChat({
   const scrollRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
 
+  useEffect(() => () => {
+    gen.current++;
+    abortRef.current?.abort();
+  }, [orgId, docId]);
+
   useEffect(() => {
     const mine = ++gen.current;
     abortRef.current?.abort();
@@ -271,7 +276,8 @@ export function DocumentChat({
       return;
     }
     const mine = gen.current;
-    const context: FocusContext = { type: "document", id: docId, label: title };
+    // Dokumentchatten tilhører én fil. Ikke send markeringer fra arkivet som ligger bak.
+    const context: FocusContext = { type: "document", id: docId, label: title.slice(0, 200) };
     atBottom.current = true;
     onExpand();
     setError(null);
@@ -335,7 +341,7 @@ export function DocumentChat({
                 part.point = event.point;
               }
             });
-            if (event.point) showPoint(event.point);
+            if (event.point && gen.current === mine) showPoint(event.point);
           } else if (event.type === "error") {
             turn.error = event.error;
             update(() => undefined);

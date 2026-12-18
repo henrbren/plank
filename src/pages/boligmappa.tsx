@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { Building2, Check, FileText, FolderTree, RefreshCw } from "lucide-react";
 import type { BmBuilding, BmDocument, BmEstate, BmTree } from "@shared/types";
-import { useAgentPanel, useOrg, useOrgApi, useOrgQuery } from "@/lib/app";
+import { useAgentPanel, useFocusView, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { api } from "@/lib/api";
 import { boenhetLabel, formatArea, formatDateTime, formatOrgNr } from "@/lib/format";
 import { Badge, Button, EmptyState, ErrorState, Field, Input, Loading, PageHeader, Stat, Tabs, useConfirm, useToast } from "@/components/ui";
@@ -45,11 +45,18 @@ export function BoligmappaPage() {
   const panel = useAgentPanel();
   const { confirm, dialog } = useConfirm();
   const [params, setParams] = useSearchParams();
-  const tab = ((params.get("tab") as Tab) || "overview") as Tab;
+  const requested = params.get("tab");
+  const tab: Tab = requested === "buildings" || requested === "documents" ? requested : "overview";
   const setTab = (t: Tab) => setParams(t === "overview" ? {} : { tab: t }, { replace: true });
   const q = useOrgQuery<BmTree>("/boligmappa");
   const [orgNr, setOrgNr] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  useSetFocus("org", undefined, "Boligmappa", undefined, {
+    kind: "boligmappa",
+    filters: { tab: q.data?.orgNr ? tab : "connection" },
+    summary: [q.data?.orgNr ? "Oversikt" : "Tilkobling", busy === "sync" ? "Henter fra Boligmappa" : ""],
+    loading: q.isLoading,
+  });
 
   const refreshTree = async () => {
     const next = await api<BmTree>(`/orgs/${orgId}/boligmappa`);
@@ -325,6 +332,21 @@ function Buildings({ tree, refreshTree }: { tree: BmTree; refreshTree: () => Pro
       .filter((estate) => estate.buildings.length > 0 || estate.name.toLowerCase().includes(needle));
   }, [tree.estates, filter]);
 
+  const expanded = estates.find((e) => e.key === openKey);
+  const rowIds = estates.flatMap((e) => e.buildings.map((b) => b.bmn));
+  // Bare administrator ser forhåndsvalget. Et søk kan skjule andre bygg som fortsatt står i importkøen.
+  const selectedIds = isAdmin ? rowIds.filter((id) => picked.has(id)) : [];
+  const hidden = isAdmin && filter.trim() ? picked.size - selectedIds.length : 0;
+  useFocusView({
+    kind: "boligmappa",
+    filters: { tab: "buildings", ...(filter.trim() && { q: filter.trim() }), ...(expanded && { expanded_estate: expanded.key }) },
+    summary: ["Bygg", filter.trim() && `«${filter.trim()}»`, expanded ? `Åpnet ${expanded.name}` : "", hidden > 0 ? `${hidden} valgt utenfor søket` : ""],
+    loading: !tree.estates.length && tree.status !== "ready" && tree.status !== "error",
+    count: rowIds.length,
+    rowIds,
+    selectedIds,
+  });
+
   const runImport = async () => {
     const bmns = [...picked];
     if (bmns.length === 0) return;
@@ -538,6 +560,24 @@ function Documents({ tree, refreshTree }: { tree: BmTree; refreshTree: () => Pro
   const qc = useQueryClient();
   const path = `/boligmappa/documents${building ? `?building=${encodeURIComponent(building)}` : ""}`;
   const docs = useOrgQuery<BmDocument[]>(path);
+  // Ett kryss gjelder hele bygget eller boenheten. remoteId kan inneholde en URL eller et filnavn.
+  const owners = docs.data && [...new Set(docs.data.map((doc) => doc.ownerBmn))];
+  const selected = !building && docs.data
+    ? [...new Set(docs.data.filter((doc) => !doc.importedDocumentId && picked.has(doc.ownerBmn)).map((doc) => doc.ownerBmn))]
+    : [];
+  useFocusView({
+    kind: "boligmappa",
+    filters: { tab: "documents", id_kind: "owner_bmn", ...(building && { building }) },
+    summary: [
+      "Dokumenter per bygg eller boenhet",
+      buildings.find((b) => b.bmn === building)?.name ?? "",
+      docs.data ? `${docs.data.length} ${docs.data.length === 1 ? "fil" : "filer"}` : "",
+    ],
+    loading: docs.isLoading,
+    count: owners?.length,
+    rowIds: owners,
+    selectedIds: selected,
+  });
 
   const runImport = async (bmns: string[], emptyText: string) => {
     if (bmns.length === 0) return;

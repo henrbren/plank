@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { toolsFor, type AgentRow, type ToolContext } from "../../worker/agent/tools";
 import { modelTarget, type ModelContext } from "../../shared/ifc";
-import { connectModel, roomTone, type ElementInfo } from "../../src/features/ifc/model";
+import { resolveFocus } from "../../shared/workspace";
+import { connectModel, roomTone, workView, type ElementInfo } from "../../src/features/ifc/model";
 import { call, createOrgFor, createUser, testEnv, type TestUser } from "./helpers";
 
 let owner: TestUser;
@@ -55,6 +56,37 @@ describe("3D-viseren", () => {
     expect(work.documents.length).toBeGreaterThan(0);
     expect(model.target(work.tasks[0]!).item).toBe(room);
     expect(roomTone(room, work, "2099-01-01")).toBe("overdue");
+  });
+
+  it("bytter oppgaver når man velger et annet rom i modellen og gjenoppretter laget etter oppgavedialogen", () => {
+    const first = data.rooms.find((r) => r.number === "U-010")!;
+    const second = { ...first, id: "room_2", number: "U-011", ifc_guid: "space-129" };
+    const rooms = [first, second];
+    const tasks = rooms.map((r) => ({ ...data.tasks[0]!, id: "task_" + r.id, room_id: r.id, component_id: null }));
+    const model = connectModel([element, { ...element, express_id: 129, guid: second.ifc_guid, name: second.number }], storeys, { ...data, rooms, tasks });
+    const focus = (elementId: number) => {
+      const item = model.byId.get(elementId)!;
+      const view = workView(model.work(item), "tasks", "2026-01-01");
+      return { type: "room" as const, id: item.room!.id, bim: { documentId: doc, elementId }, view };
+    };
+    expect(focus(128).view).toMatchObject({ kind: "tasks", filters: { status: "open" }, rowIds: ["task_" + first.id] });
+    const next = focus(129);
+    const task = { type: "task" as const, id: "task_room_2" };
+    expect(resolveFocus([task, next])).toMatchObject({ ...task, view: { rowIds: [task.id] } });
+    expect(resolveFocus([next, { type: "building", id: building }])).toMatchObject({
+      type: "room", id: second.id, bim: { documentId: doc, elementId: 129 }, view: { rowIds: [task.id], count: 1 },
+    });
+  });
+
+  it("bruker radene i aktivt arbeidslag, også når service forfaller i dag", () => {
+    const today = "2026-01-01";
+    const components = ["2025-12-31", null, today, "2026-01-02"].map((next_service_at, i) => ({ ...data.components[0]!, id: "cmp_" + i, next_service_at }));
+    const work = { ...data, components };
+    expect(workView(work, "all", today)).toBeUndefined();
+    expect(workView(work, "service", today)).toMatchObject({ kind: "components", count: 2, rowIds: ["cmp_0", "cmp_2"] });
+    expect(workView(work, "components", today)).toMatchObject({ kind: "components", rowIds: components.map((c) => c.id) });
+    expect(workView(work, "documents", today)).toMatchObject({ kind: "documents", rowIds: data.documents.map((d) => d.id) });
+    expect(workView(work, "pages", today)).toMatchObject({ kind: "artifacts", rowIds: data.pages.map((page) => page.id) });
   });
 
   it("gjetter ikke på doble romnumre, like TFM-koder eller en annen GUID", () => {

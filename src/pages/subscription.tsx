@@ -69,7 +69,7 @@ function scrollTo(id: string) {
 
 export function SubscriptionPage() {
   const { isAdmin, org } = useOrg();
-  useSetFocus("org");
+  useSetFocus("org", undefined, "Abonnement");
   const billing = useOrgQuery<BillingInfo>("/billing");
   const daily = useOrgQuery<UsageDay[]>("/billing/daily");
   const call = useOrgApi();

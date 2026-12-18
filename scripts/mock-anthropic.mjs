@@ -128,6 +128,9 @@ function plan(body) {
     };
   }
   const text = lastUserText(msgs).toLowerCase();
+  if (text.includes("bruk read_view") && toolNames.has("read_view")) {
+    return { blocks: [{ type: "tool_use", id: id("toolu"), name: "read_view", input: {} }], stop: "tool_use" };
+  }
   if (text.includes("pdf") && toolNames.has("create_pdf_report")) {
     return {
       blocks: [

@@ -13,7 +13,7 @@ import { DpaCard } from "@/features/legal/DpaCard";
 
 export function SettingsPage() {
   const { org, orgId, me, isAdmin, canEdit, limited } = useOrg();
-  useSetFocus("org");
+  useSetFocus("org", undefined, "Innstillinger");
   const qc = useQueryClient();
   const call = useOrgApi();
   const toast = useToast();
