@@ -3,7 +3,7 @@ import { useNavigate } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useEffectiveTheme } from "@/lib/app";
-import { entityPath } from "@/lib/format";
+import { entityPath, resolvePlankHref } from "@/lib/format";
 import { TASK_PRIORITIES, TASK_STATUSES, TASK_TYPES, type TaskPriority, type TaskStatus, type TaskType } from "@shared/types";
 import { Button, Modal } from "@/components/ui";
 
@@ -111,7 +111,7 @@ function bridgeScript(parentOrigin: string, context: Record<string, unknown>) {
     context: ${JSON.stringify(context)},
     query: (resource, params) => call("query", resource, params),
     action: (name, params) => call("action", name, params),
-    open: (type, id) => parent.postMessage({ __plank: true, kind: "open", type, id }, PARENT),
+    open: (type, id, element) => parent.postMessage({ __plank: true, kind: "open", type, id, element }, PARENT),
   };
   window.addEventListener("error", (e) => parent.postMessage({ __plank: true, kind: "error", message: String(e.message || e) }, PARENT));
   window.addEventListener("unhandledrejection", (e) => parent.postMessage({ __plank: true, kind: "error", message: String((e.reason && e.reason.message) || e.reason) }, PARENT));
@@ -321,10 +321,15 @@ export function ArtifactFrame({
     const onMessage = async (e: MessageEvent) => {
       const frame = ref.current?.contentWindow;
       if (!frame || e.source !== frame || loads.current > 1) return;
-      const d = e.data as { __plank?: boolean; kind?: string; id?: number; name?: string; params?: Record<string, unknown>; type?: string; message?: string };
+      const d = e.data as { __plank?: boolean; kind?: string; element?: number; id?: number | string; name?: string; params?: Record<string, unknown>; type?: string; message?: string };
       if (!d?.__plank) return;
-      if (d.kind === "open" && d.type && typeof (d as { id?: unknown }).id === "string") {
-        if (orgId && !shareToken) navigate(entityPath(orgId, d.type, String((d as { id?: unknown }).id)));
+      if (d.kind === "open" && d.type && typeof d.id === "string") {
+        if (!orgId || shareToken) return;
+        const id = d.id;
+        if (d.type === "model") {
+          const to = resolvePlankHref(orgId, `plank://model/${id}${d.element == null ? "" : `/${d.element}`}`);
+          if (to) navigate(to);
+        } else navigate(entityPath(orgId, d.type, id));
         return;
       }
       if (d.kind === "error") {

@@ -26,7 +26,7 @@ const DAY = 24 * HOUR;
 const ORG_SELECT = `
   SELECT o.id, o.name, o.created_at, o.org_nr, o.brand, o.legacy_source, o.claimed_at, o.suspended_at, o.suspended_reason,
     o.billing_status, o.plan, o.plan_peak, o.plan_peak_month, o.building_limit, o.limit_by_admin, o.billing_note,
-    o.stripe_subscription_id, o.spend_limit_ore,
+    o.stripe_subscription_id, o.spend_limit_ore, o.public_sector, o.quote_requested_at,
     (SELECT COUNT(*) FROM memberships m WHERE m.org_id = o.id) AS members,
     (SELECT COUNT(*) FROM memberships m WHERE m.org_id = o.id AND m.role = 'owner') AS owners,
     (SELECT COUNT(*) FROM properties p WHERE p.org_id = o.id) AS properties,

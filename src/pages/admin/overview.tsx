@@ -52,6 +52,14 @@ export function AdminOverview() {
   if (pastDue) items.push({ tone: "bad", text: `${pastDue} kunder har forfalt betaling`, to: "/admin/kunder?filter=past_due" });
   const over = list.filter((x) => x.buildings > x.effective_limit).length;
   if (over) items.push({ tone: "warn", text: `${over} kunder er over byggkvoten`, to: "/admin/kunder?filter=over" });
+  const quotes = list.filter((x) => x.quote_requested_at && !(x.plan === "kommune" && x.billing_status === "active"));
+  if (quotes.length) {
+    items.push({
+      tone: "warn",
+      text: quotes.length === 1 ? `${quotes[0]!.name} vil ha tilbud på kommunepakken` : `${quotes.length} kunder vil ha tilbud på kommunepakken`,
+      to: quotes.length === 1 ? `/admin/orgs/${quotes[0]!.id}` : "/admin/kunder?filter=quote",
+    });
+  }
   if (pending.length) items.push({ tone: "info", text: `${pending.length} tilgangsforespørsler venter`, to: "/admin/tilgang" });
   if (failedRequests.length) items.push({ tone: "warn", text: `${failedRequests.length} tilgangsforespørsler kom ikke fram til boligmappa-ms`, to: "/admin/tilgang" });
   if (s) {

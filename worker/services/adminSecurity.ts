@@ -5,6 +5,8 @@ import { all, first } from "../lib/db";
 import { badRequest, notFound } from "../lib/http";
 import { now } from "../lib/util";
 import { adminLogStatement } from "./admin";
+import { municipalEmailDomain, nameMatches } from "../lib/brreg";
+import { isOpenMail } from "../../shared/email";
 import type { AdminAccessRequest, AdminSecurity, AdminSession, AdminShare, AdminShareKind, SessionMethod } from "../../shared/types";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -173,11 +175,21 @@ export async function stopShare(env: Env, admin: SessionUser, kind: AdminShareKi
 
 // ─── Tilgangsforespørsler ────────────────────────────────────────────────────
 
+type AccessRequestQueryRow = Omit<AdminAccessRequest, "email_kind" | "laft_customer" | "crm"> & {
+  org_form: string | null;
+  laft_customer: number;
+  org_domain_known: number;
+};
+
 export async function listAccessRequests(env: Env): Promise<AdminAccessRequest[]> {
-  return all<AdminAccessRequest>(
+  const rows = await all<AccessRequestQueryRow>(
     env.DB,
-    `SELECT a.id, a.kind, a.org_nr, a.org_name, a.brand, a.email, a.name, a.user_id, a.ip, a.status, a.ms_error, a.decision_note, a.decided_by, a.decided_at, a.org_id, a.created_at,
-            m.campaign_id, c.name AS campaign_name, m.clicked_at IS NOT NULL AS campaign_clicked
+    `SELECT a.id, a.kind, a.org_nr, a.org_name, a.org_form, a.brand, a.email, a.name, a.user_id, a.ip, a.status, a.ms_error, a.decision_note, a.decided_by, a.decided_at,
+            a.org_id, a.created_at, a.work_email_asked_at,
+            m.campaign_id, c.name AS campaign_name, m.clicked_at IS NOT NULL AS campaign_clicked,
+            EXISTS (SELECT 1 FROM outreach_excluded_orgs x WHERE x.org_nr = a.org_nr) AS laft_customer,
+            EXISTS (SELECT 1 FROM outreach_contacts oc WHERE oc.org_nr = a.org_nr AND substr(oc.email, instr(oc.email, '@')) = lower(substr(a.email, instr(a.email, '@')))) AS org_domain_known,
+            (SELECT COUNT(*) FROM memberships mm JOIN orgs o ON o.id = mm.org_id WHERE o.org_nr = a.org_nr) AS org_members
      FROM access_requests a
      LEFT JOIN outreach_messages m ON m.id = (
        SELECT m2.id FROM outreach_messages m2 WHERE m2.org_nr = a.org_nr AND m2.status = 'sent' AND m2.sent_at <= a.created_at ORDER BY m2.sent_at DESC LIMIT 1
@@ -185,4 +197,27 @@ export async function listAccessRequests(env: Env): Promise<AdminAccessRequest[]
      LEFT JOIN outreach_campaigns c ON c.id = m.campaign_id
      ORDER BY a.created_at DESC LIMIT 300`,
   );
+  // Salgskontaktene for org.nr-ene og e-postene i listen, så navnetreff kan sjekkes med samme regel som Brønnøysund-rollene
+  const contacts = rows.length
+    ? await all<{ org_nr: string; email: string; name: string | null; source: string }>(
+        env.DB,
+        `SELECT org_nr, email, name, source FROM outreach_contacts
+         WHERE org_nr IN (SELECT value FROM json_each(?1)) OR email IN (SELECT value FROM json_each(?2))`,
+        JSON.stringify([...new Set(rows.map((r) => r.org_nr))]),
+        JSON.stringify([...new Set(rows.map((r) => r.email.toLowerCase()))]),
+      )
+    : [];
+  return rows.map(({ org_form, org_domain_known, laft_customer, ...r }) => {
+    const email = r.email.toLowerCase();
+    const byEmail = contacts.find((k) => k.email.toLowerCase() === email);
+    const byName = byEmail ? undefined : contacts.find((k) => k.org_nr === r.org_nr && k.name && nameMatches(r.name, k.name));
+    const own = org_domain_known || municipalEmailDomain(email, { name: r.org_name ?? "", orgFormKode: org_form === "Kommune" ? "KOMM" : null, website: null });
+    const hit = byEmail ?? byName;
+    return {
+      ...r,
+      laft_customer: Boolean(laft_customer),
+      email_kind: isOpenMail(email) ? "privat" : own ? "virksomhet" : "annet",
+      crm: hit ? { match: byEmail ? "email" : "name", source: hit.source, name: hit.name } : null,
+    };
+  });
 }

@@ -123,9 +123,17 @@ export function SettingsPage() {
               }
             />
             <p className="text-[13.5px] text-ink-2">
-              {billing.data.managed ? (
+              {billing.data.managed && PLANS[billing.data.plan].byAgreement ? (
+                <>
+                  <b>Kommunepakken</b> etter avtale. Alle byggene er med ({billing.data.building_count} nå), og AI-bruken faktureres ikke i tillegg.
+                </>
+              ) : billing.data.managed ? (
                 <>
                   Abonnementet er inkludert, med kvote på <b>{billing.data.building_limit} bygg</b>. {billing.data.building_count} er i bruk. AI-bruk på denne kontoen faktureres ikke.
+                </>
+              ) : billing.data.invoice_allowed && billing.data.status !== "active" && billing.data.status !== "past_due" ? (
+                <>
+                  Kommuner og fylker kan få <b>kommunepakken</b> med alle byggene og pris etter avtale, eller starte med en vanlig plan med faktura.
                 </>
               ) : billing.data.status === "active" || billing.data.status === "past_due" ? (
                 <>

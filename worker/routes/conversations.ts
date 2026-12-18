@@ -18,9 +18,14 @@ export const conversations = new Hono<AppEnv>();
 
 const focusSchema = z
   .object({
-    type: z.enum(["org", "property", "building", "floor", "room", "document", "component", "task", "artifact"]),
+    type: z.enum(["org", "property", "building", "part", "floor", "room", "document", "component", "task", "artifact"]),
     id: z.string().max(64).optional(),
     label: z.string().max(200).optional(),
+    bim: z.object({
+      documentId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
+      elementId: z.number().int().positive().optional(),
+      storey: z.string().max(200).optional(),
+    }).optional(),
   })
   .nullish();
 

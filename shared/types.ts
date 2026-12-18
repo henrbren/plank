@@ -85,6 +85,9 @@ export interface AdminOrg {
   billing_note: string | null;
   stripe_subscription_id: string | null;
   spend_limit_ore: number | null;
+  /** Kommune, fylke eller statlig (fra Brønnøysund). null før det er slått opp. */
+  public_sector: number | null;
+  quote_requested_at: number | null;
   included_ore: number;
   members: number;
   owners: number;
@@ -266,6 +269,15 @@ export interface AdminAccessRequest {
   campaign_id: string | null;
   campaign_name: string | null;
   campaign_clicked: number | null;
+  /** Privat (gmail o.l.), på virksomhetens eget domene, eller et annet firmadomene */
+  email_kind: "privat" | "virksomhet" | "annet";
+  work_email_asked_at: number | null;
+  /** Står på «Kunder fra før» (LAFT-kunde) */
+  laft_customer: boolean;
+  /** Treff i salgskontaktene: e-posten (kilde), eller navnet blant kontaktene for org.nr-et */
+  crm: { match: "email" | "name"; source: string; name: string | null } | null;
+  /** Brukere i organisasjonen med samme org.nr hos oss nå */
+  org_members: number;
 }
 
 export interface AdminOps {
@@ -314,6 +326,8 @@ export interface OrgSummary {
   support?: boolean;
   /** Kontoen er stengt av Plank */
   suspended?: boolean;
+  /** Stengt fordi kunden allerede er kunde hos LAFT (bruker LAFT Kommune) */
+  laft_customer?: boolean;
 }
 
 export interface Me {
@@ -332,7 +346,7 @@ export interface Me {
 
 export type BillingStatus = "none" | "demo" | "active" | "past_due" | "canceled";
 
-export type PlanId = "basis" | "standard" | "pro";
+export type PlanId = "basis" | "standard" | "pro" | "kommune";
 
 export type BillingInterval = "month" | "year";
 
@@ -346,6 +360,8 @@ export interface Plan {
   includedAiNok: number;
   buildings: number;
   blurb: string;
+  /** Pris etter avtale. Kan ikke kjøpes i appen, plattformadmin slår den på. Prisfeltene er 0. */
+  byAgreement?: true;
 }
 
 /** Rekkefølgen er rang: lavere indeks er en mindre pakke. Nye organisasjoner starter på standard. */
@@ -353,9 +369,32 @@ export const PLANS: Record<PlanId, Plan> = {
   basis: { id: "basis", name: "Basis", priceNok: 290, yearNok: 2988, includedAiNok: 50, buildings: 3, blurb: "For den som starter med noen få bygg." },
   standard: { id: "standard", name: "Standard", priceNok: 990, yearNok: 10188, includedAiNok: 300, buildings: 10, blurb: "For forvaltere som vil i gang med noen få bygg." },
   pro: { id: "pro", name: "Pro", priceNok: 3000, yearNok: 31080, includedAiNok: 1200, buildings: 50, blurb: "For porteføljer der agentene jobber hver dag." },
+  kommune: {
+    id: "kommune",
+    name: "Kommune",
+    priceNok: 0,
+    yearNok: 0,
+    includedAiNok: 5000,
+    buildings: 10000,
+    blurb: "For kommuner, fylker og kommunale foretak med hele bygningsmassen.",
+    byAgreement: true,
+  },
 };
 
 export const PLAN_IDS = Object.keys(PLANS) as PlanId[];
+/** Planene som kan kjøpes i appen med kort eller faktura */
+export const SELF_SERVE_PLAN_IDS = PLAN_IDS.filter((id) => !PLANS[id].byAgreement);
+export type SelfServePlanId = Exclude<PlanId, "kommune">;
+
+/** Kommunepakken: det kunden får, vist på forsiden og under Abonnement */
+export const KOMMUNE_FEATURES = [
+  "Alle kommunens bygg og eiendommer",
+  "Overføring av byggene og dokumentene fra Boligmappa",
+  "Faktura med 30 dagers frist og deres referanse",
+  "Ansatte logger inn med kommunens e-postadresse",
+  "Databehandleravtale og sammendrag av ROS-analysen",
+  "Oppstart og opplæring for driftsavdelingen",
+];
 
 export function planOf(id: string | null | undefined): Plan {
   return PLANS[id as PlanId] ?? PLANS.standard;
@@ -366,7 +405,7 @@ export const yearMonthlyNok = (plan: Plan) => Math.round(plan.yearNok / 12);
 /** Kroner spart i året med årlig betaling */
 export const yearSavingNok = (plan: Plan) => plan.priceNok * 12 - plan.yearNok;
 /** Laveste besparelse i hele prosent, så «spar X %» stemmer for alle planene */
-export const YEAR_SAVING_PCT = Math.min(...Object.values(PLANS).map((p) => Math.round((yearSavingNok(p) / (p.priceNok * 12)) * 100)));
+export const YEAR_SAVING_PCT = Math.min(...SELF_SERVE_PLAN_IDS.map((id) => PLANS[id]).map((p) => Math.round((yearSavingNok(p) / (p.priceNok * 12)) * 100)));
 
 export interface BillingInfo {
   status: BillingStatus;
@@ -388,6 +427,8 @@ export interface BillingInfo {
   invoiced: boolean;
   /** Kommuner og andre offentlige virksomheter kan velge faktura */
   invoice_allowed: boolean;
+  /** Når noen i organisasjonen ba om tilbud på kommunepakken */
+  quote_requested_at: number | null;
   note: string | null;
   /** Øvre grense for ekstra bruk per måned, i øre inkl. mva. null = ubegrenset. */
   spend_limit_ore: number | null;
@@ -1120,6 +1161,8 @@ export interface AgentRun {
 
 /** Hva brukeren ser på i arbeidsflaten – sendes med hver melding */
 export interface FocusContext {
+  /** Åpent BIM-utsnitt, også når fokus er et rom eller en komponent i registeret. */
+  bim?: { documentId: string; elementId?: number; storey?: string };
   type: "org" | "property" | "building" | "part" | "floor" | "room" | "document" | "component" | "task" | "artifact";
   id?: string;
   label?: string;
@@ -1722,6 +1765,9 @@ export interface TransferStatus {
   importedDocuments: number;
   remainingDocuments: number;
   failedDocuments: number;
+  /** Dokumentlister (bygg og boenheter) som er gått gjennom. Bare satt mens listene gås gjennom. */
+  listsChecked: number;
+  listsTotal: number;
   message: string | null;
   retryInMs: number | null;
   mailed: boolean;
@@ -2265,6 +2311,8 @@ export interface OutreachOverview {
     segments: { segment: string; leads: number; with_email: number }[];
   };
   suppressions: number;
+  /** Kunder fra før, f.eks. hos LAFT, som aldri får salgs-e-post */
+  excluded_orgs: number;
   sent_24h: number;
   /** Tak per døgn for alle kampanjer samlet. Øker gradvis de første dagene. */
   daily_limit: number;
@@ -2290,9 +2338,19 @@ export interface OutreachLead {
   emails: { email: string; source: string }[];
   registered: boolean;
   customer_org_id: string | null;
+  /** Årsaken når virksomheten står på listen over kunder fra før */
+  excluded: string | null;
   last_contacted_at: number | null;
   opened: boolean;
   clicked: boolean;
+}
+
+export interface OutreachExcludedOrg {
+  org_nr: string;
+  name: string | null;
+  reason: string;
+  created_by: string | null;
+  created_at: number;
 }
 
 export interface OutreachSuppression {

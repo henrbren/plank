@@ -4,6 +4,7 @@ import type { AppEnv } from "../env";
 import { body } from "../lib/http";
 import { BRANDS, type BrandId } from "../../shared/brand";
 import {
+  addExcludedOrgs,
   addSuppression,
   campaignDetail,
   chooseWinner,
@@ -11,10 +12,12 @@ import {
   defaultCampaign,
   deleteCampaign,
   enrichFromBrreg,
+  listExcludedOrgs,
   listLeads,
   listSuppressions,
   outreachOverview,
   previewAudience,
+  removeExcludedOrg,
   removeSuppression,
   runOutreach,
   saveCampaign,
@@ -148,5 +151,17 @@ outreach.post("/suppressions", async (c) => {
 
 outreach.delete("/suppressions/:email", async (c) => {
   await removeSuppression(c.env, c.get("user"), decodeURIComponent(c.req.param("email")));
+  return c.json({ ok: true });
+});
+
+outreach.get("/excluded-orgs", async (c) => c.json(await listExcludedOrgs(c.env)));
+
+outreach.post("/excluded-orgs", async (c) => {
+  const input = await body(c, z.object({ orgNrs: z.string().max(40_000), reason: z.string().trim().min(1, "Skriv en årsak").max(100) }));
+  return c.json(await addExcludedOrgs(c.env, c.get("user"), input.orgNrs, input.reason));
+});
+
+outreach.delete("/excluded-orgs/:orgNr", async (c) => {
+  await removeExcludedOrg(c.env, c.get("user"), c.req.param("orgNr"));
   return c.json({ ok: true });
 });

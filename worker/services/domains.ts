@@ -6,19 +6,12 @@ import { emailConfigured, emailLayout, sendEmail } from "../lib/email";
 import { ApiError, badRequest, notFound } from "../lib/http";
 import { escapeHtml, newId, now, randomToken } from "../lib/util";
 import { BRANDS, type BrandId } from "../../shared/brand";
+import { OPEN_MAIL } from "../../shared/email";
 import type { DomainJoinMode, DomainJoinRequest, JoinableOrg, MemberPlace, OrgDomain } from "../../shared/types";
 import { resolveMemberAccess } from "./members";
 
 const MAX_DOMAINS = 10;
 const TXT_PREFIX = "plank-verifisering=";
-
-/** Åpne e-posttjenester. Ingen organisasjon kan gi tilgang til alle som har en adresse der. */
-const OPEN_MAIL = new Set([
-  "gmail.com", "googlemail.com", "outlook.com", "outlook.no", "hotmail.com", "hotmail.no", "hotmail.se", "hotmail.co.uk", "live.com", "live.no", "live.se",
-  "msn.com", "yahoo.com", "yahoo.no", "ymail.com", "icloud.com", "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com", "pm.me", "gmx.com",
-  "gmx.net", "mail.com", "zoho.com", "yandex.com", "mail.ru", "tutanota.com", "fastmail.com", "hey.com", "online.no", "start.no", "frisurf.no",
-  "broadpark.no", "getmail.no", "c2i.net", "lyse.net", "altibox.no", "tele2.no", "chello.no", "netcom.no", "bluewin.ch", "web.de",
-]);
 
 const DOMAIN_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
 

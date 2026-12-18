@@ -1,14 +1,16 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import type { Federation } from "@shared/ifc";
 import { Blocks, Box, Building2, DoorOpen, Ellipsis, FileText, Layers, MapPin, Pencil, Plus, Printer, QrCode, Share2, Sparkles, Trash2, Upload } from "lucide-react";
 import { DOCUMENT_KINDS, partLabel, type Building, type BuildingPart, type Component, type Document, type DocumentBrief, type Floor, type Property, type Room, type Task } from "@shared/types";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { useLeaseModules } from "@/lib/modules";
 import { BuildingLeases } from "@/features/desk/edit";
 import { boenhetLabel, formatArea, formatDate } from "@/lib/format";
-import { Button, ButtonLink, Card, CardHeader, cn, EmptyState, ErrorState, IconButton, Input, KeyValues, Loading, Menu, MenuItem, PageHeader, Stat, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Button, ButtonLink, Card, CardHeader, cn, EmptyState, ErrorState, IconButton, Input, KeyValues, Loading, Menu, MenuItem, PageHeader, Stat, Tabs, useConfirm } from "@/components/ui";
 import { BuildingFormModal, ComponentFormModal, FloorFormModal, PartFormModal, PropertyFormModal, RoomFormModal, TaskFormModal, UploadModal } from "@/components/forms";
 import { PlacePagesList, PlacePageView, PlaceTabs, usePageTab, usePlacePages } from "@/features/places/PlacePages";
+import { BuildingBim, ModelLink } from "@/features/ifc/BuildingBim";
 import { FloorplanModal } from "@/features/floorplan/FloorplanModal";
 import { PlaceCover, PlaceFrame } from "@/features/places/PlacePhoto";
 import { FloorStack, stackLayout } from "@/features/places/FloorStack";
@@ -58,6 +60,8 @@ export function PropertyPage() {
   const mods = useLeaseModules();
   const q = useOrgQuery<Property & { document_count: number; units: PlaceUnit[]; buildings: (Building & { floor_count: number; open_tasks: number; document_count: number })[] }>(`/portfolio/properties/${id}`);
   const tasks = useOrgQuery<Task[]>(`/tasks?property_id=${id}`);
+  const federation = useOrgQuery<Federation>(mods.drift ? `/ifc/federation?property_id=${id}` : null);
+  const models = federation.data?.models.length ?? 0;
   useSetFocus("property", id, q.data?.name);
   const panel = useAgentPanel();
   const [edit, setEdit] = useState(false);
@@ -83,6 +87,11 @@ export function PropertyPage() {
             <Button icon={<Sparkles className="size-4" />} onClick={() => panel.ask(`Gi meg en kort statusoversikt for eiendommen «${p.name}»: bygg, åpne oppgaver, service som forfaller og viktige mangler.`)}>
               Statusoversikt
             </Button>
+            {models > 0 && (
+              <ButtonLink to={`/o/${orgId}/models/samlet?eiendom=${p.id}`} icon={<Box className="size-4" />}>
+                {models > 1 ? `3D-modell (${models} filer)` : "3D-modell"}
+              </ButtonLink>
+            )}
             {canEdit && (
               <>
                 <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setNewBuilding(true)}>
@@ -170,6 +179,7 @@ type BuildingDetail = Building & {
 type Tab = "overview" | "documents" | "components" | "tasks" | "bim" | "artifacts";
 
 export function BuildingPage() {
+  const navigate = useNavigate();
   const { id } = useParams();
   const { orgId, canEdit } = useOrg();
   const mods = useLeaseModules();
@@ -191,7 +201,7 @@ export function BuildingPage() {
   const view = pageTab.active ? null : tab;
   useSetFocus("building", id, q.data?.name);
   const panel = useAgentPanel();
-  const [modal, setModal] = useState<null | "edit" | "floor" | "plan" | "upload" | "component" | "task" | "part">(null);
+  const [modal, setModal] = useState<null | "edit" | "floor" | "plan" | "upload" | "ifc" | "component" | "task" | "part">(null);
   const [openTask, setOpenTask] = useState<Task | null>(null);
   const del = useDelete(`/portfolio/buildings/${id}`, "bygget", `/o/${orgId}/properties/${q.data?.property_id ?? ""}`, "Dette kan ikke angres. Etasjer, rom og leieobjekter i bygget slettes også. Vedtak i køen blir liggende.");
   const [qr, setQr] = useState(false);
@@ -377,7 +387,7 @@ export function BuildingPage() {
       )}
       {view === "components" && <BuildingComponents buildingId={b.id} onNew={() => setModal("component")} />}
       {view === "tasks" && <BuildingTasks buildingId={b.id} onNew={() => setModal("task")} onOpen={setOpenTask} />}
-      {view === "bim" && <BuildingBim buildingId={b.id} onUpload={() => setModal("upload")} onPlan={() => setModal("plan")} />}
+      {view === "bim" && <BuildingBim key={b.id} buildingId={b.id} onUpload={() => setModal("ifc")} onPlan={() => setModal("plan")} />}
       {view === "artifacts" && <PlacePagesList place={{ type: "building", id: b.id }} name={b.name} showEmpty className="" />}
 
       <BuildingFormModal open={modal === "edit"} onClose={() => setModal(null)} building={b} />
@@ -388,10 +398,15 @@ export function BuildingPage() {
         onClose={() => setModal(null)}
         buildingId={b.id}
         onCreated={(result) => {
-          if (result.modelId) setTab("bim");
+          if (result.modelId && mods.drift) navigate(`/o/${orgId}/models/${result.modelId}`);
         }}
       />
-      <UploadModal open={modal === "upload"} onClose={() => setModal(null)} defaults={{ property_id: b.property_id, building_id: b.id }} />
+      <UploadModal
+        open={modal === "upload" || modal === "ifc"} onClose={() => setModal(null)}
+        defaults={{ property_id: b.property_id, building_id: b.id }}
+        ifcOnly={modal === "ifc"}
+        onModel={mods.drift ? (id) => navigate(`/o/${orgId}/models/${id}`) : undefined}
+      />
       <ComponentFormModal open={modal === "component"} onClose={() => setModal(null)} defaults={{ property_id: b.property_id, building_id: b.id }} />
       <TaskFormModal open={modal === "task" || !!openTask} onClose={() => (setModal(null), setOpenTask(null))} task={openTask ?? undefined} defaults={{ property_id: b.property_id, building_id: b.id }} />
       {qr && <QrModal type="building" id={id!} onClose={() => setQr(false)} />}
@@ -426,7 +441,12 @@ function PlaceDocumentsLead({
   moreTo?: string;
 }) {
   const docs = useOrgQuery<DocumentBrief[]>(count > 0 ? `/documents?brief=1&limit=${all ? 2000 : 8}&${query}` : null, {
-    refetchInterval: (q) => ((q.state.data as DocumentBrief[] | undefined)?.some((d) => d.status === "processing") ? 3000 : false),
+    refetchInterval: (q) => {
+      const busy = ((q.state.data as DocumentBrief[] | undefined) ?? []).filter((d) => d.status === "processing");
+      if (busy.length === 0) return false;
+      // Boligmappa-filer kan vente i dagevis. Egne opplastinger leses på sekunder.
+      return busy.some((d) => !d.incoming) ? 3000 : 10_000;
+    },
   });
   const viewer = usePlaceViewer(query, name);
   const [search, setSearch] = useState("");
@@ -598,72 +618,6 @@ function BuildingTasks({ buildingId, onNew, onOpen }: { buildingId: string; onNe
         }
       />
       {tasks.isLoading ? <Loading /> : tasks.data?.length ? <TaskTable tasks={tasks.data} onOpen={onOpen} showBuilding={false} /> : <EmptyState title="Ingen oppgaver" />}
-    </>
-  );
-}
-
-function BuildingBim({ buildingId, onUpload, onPlan }: { buildingId: string; onUpload: () => void; onPlan: () => void }) {
-  const { orgId, canEdit } = useOrg();
-  const call = useOrgApi();
-  const toast = useToast();
-  const { confirm, dialog } = useConfirm();
-  const models = useOrgQuery<{ id: string; title: string; filename: string; size: number; created_at: number; schema: string | null; indexed_at: number | null; stats: { by_type: Record<string, number> } | null }[]>(`/ifc/models?building_id=${buildingId}`);
-  const remove = async (model: { id: string; title: string }) => {
-    if (!(await confirm({ title: "Slette BIM-modellen?", message: `«${model.title}» og indeksen slettes. Etasjer og rom i registeret beholdes.`, confirm: "Slett", danger: true }))) return;
-    await call(`/documents/${model.id}`, { method: "DELETE" });
-    toast("BIM-modellen er slettet");
-  };
-  if (models.isLoading) return <Loading />;
-  return (
-    <>
-      {dialog}
-      <SectionHead title="BIM-modeller (IFC)" action={canEdit && <Button size="sm" icon={<Upload className="size-3.5" />} onClick={onUpload}>Last opp IFC</Button>} />
-      {models.data?.length ? (
-        <div className="grid gap-3 @xl:grid-cols-2">
-          {models.data.map((m) => {
-            const total = m.stats ? Object.values(m.stats.by_type).reduce((a, n) => a + n, 0) : null;
-            return (
-              <Link key={m.id} to={`/o/${orgId}/models/${m.id}`} className="group flex items-start gap-3 rounded-xl border border-line bg-panel p-4 hover:border-line-strong">
-                <span className="flex size-11 items-center justify-center rounded-xl bg-info-soft text-info">
-                  <Box className="size-5" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-semibold group-hover:underline">{m.title}</span>
-                  <span className="block text-[12.5px] text-muted">
-                    {m.schema ?? "IFC"} · {formatDate(m.created_at)}
-                  </span>
-                  <span className="mt-2 block text-[12.5px] text-ink-2">{m.indexed_at ? `${total} elementer indeksert` : "Ikke indeksert – åpne modellen for å indeksere"}</span>
-                </span>
-                <button
-                  type="button"
-                  aria-label={`Slett ${m.title}`}
-                  title="Slett modell"
-                  className={cn("rounded-md p-1.5 text-muted hover:bg-bad-soft hover:text-bad", !canEdit && "hidden")}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void remove(m);
-                  }}
-                >
-                  <Trash2 className="size-4" />
-                </button>
-              </Link>
-            );
-          })}
-        </div>
-      ) : (
-        <EmptyState
-          icon={<Box className="size-5" />}
-          title="Ingen IFC-modeller"
-          description="Lag en modell fra plantegning, eller last opp en IFC-fil. Rommene i modellen kobles til etasjene i bygget."
-          action={
-            canEdit && <div className="flex flex-wrap justify-center gap-2">
-              <Button variant="primary" onClick={onPlan}>Fra plantegning</Button>
-              <Button onClick={onUpload}>Last opp IFC</Button>
-            </div>
-          }
-        />
-      )}
     </>
   );
 }
@@ -980,8 +934,9 @@ export function FloorPage() {
           .filter(Boolean)
           .join(" · ")}
         actions={
-          canEdit && (
-            <>
+          <>
+            <ModelLink building={f.building_id} storey={f.name} />
+            {canEdit && <>
               <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setModal("room")}>
                 Nytt rom
               </Button>
@@ -1000,8 +955,8 @@ export function FloorPage() {
                   </>
                 )}
               </Menu>
-            </>
-          )
+            </>}
+          </>
         }
       />
       <PlaceTabs place={{ type: "floor", id: f.id }}>
@@ -1184,6 +1139,7 @@ export function RoomPage() {
         subtitle={[r.usage, formatArea(r.area)].filter((x) => x && x !== "–").join(" · ") || "Rom"}
         actions={
           <>
+            <ModelLink building={r.building_id} guid={r.ifc_guid} />
             {canEdit && (
               <Button icon={<Plus className="size-4" />} onClick={() => setModal("task")}>
                 Meld avvik

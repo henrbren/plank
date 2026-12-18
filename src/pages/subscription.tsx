@@ -1,10 +1,29 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
-import { ArrowLeftRight, Building2, CalendarClock, CalendarRange, Check, CircleAlert, CircleCheck, CirclePause, CreditCard, FileText, Gauge, Receipt, RotateCcw, Sparkles, Wallet } from "lucide-react";
+import {
+  ArrowLeftRight,
+  Building2,
+  CalendarClock,
+  CalendarRange,
+  Check,
+  CircleAlert,
+  CircleCheck,
+  CirclePause,
+  CreditCard,
+  FileText,
+  Gauge,
+  Landmark,
+  Receipt,
+  RotateCcw,
+  Sparkles,
+  Wallet,
+} from "lucide-react";
 import {
   CREDIT_PACKS,
+  KOMMUNE_FEATURES,
   PLAN_IDS,
   PLANS,
+  SELF_SERVE_PLAN_IDS,
   YEAR_SAVING_PCT,
   yearMonthlyNok,
   yearSavingNok,
@@ -16,7 +35,7 @@ import {
 } from "@shared/types";
 import { useMe, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { formatDate, formatOre } from "@/lib/format";
-import { Badge, Button, Card, cn, ErrorState, Field, Input, Loading, Modal, PageHeader, useConfirm, useToast, type Tone } from "@/components/ui";
+import { Badge, Button, Card, cn, ErrorState, Field, Input, Loading, Modal, PageHeader, Textarea, useConfirm, useToast, type Tone } from "@/components/ui";
 
 const kr = (n: number) => `${n.toLocaleString("nb-NO")} kr`;
 const dayMonth = new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "long", timeZone: "Europe/Oslo" });
@@ -29,7 +48,7 @@ function priceText(plan: Plan, interval: BillingInterval): string {
 }
 
 function statusOf(b: BillingInfo): { label: string; tone: Tone } {
-  if (b.managed) return { label: "Inkludert", tone: "info" };
+  if (b.managed) return PLANS[b.plan].byAgreement ? { label: "Avtale", tone: "ok" } : { label: "Inkludert", tone: "info" };
   switch (b.status) {
     case "active":
       return { label: "Aktiv", tone: "ok" };
@@ -60,6 +79,7 @@ export function SubscriptionPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [pickedInterval, setPickedInterval] = useState<BillingInterval | null>(null);
   const [invoicePlan, setInvoicePlan] = useState<PlanId | null>(null);
+  const [asking, setAsking] = useState(false);
   const returned = params.get("abonnement") === "ok";
 
   // Stripe sender webhooken litt etter at kunden er tilbake. Spør igjen noen ganger til abonnementet vises.
@@ -79,6 +99,9 @@ export function SubscriptionPage() {
   const plan = PLANS[b.plan];
   const subscribed = !b.managed && (b.status === "active" || b.status === "past_due");
   const trial = !subscribed && !b.managed;
+  const kommune = b.managed && Boolean(plan.byAgreement);
+  // Kommuner, fylker og kommunale foretak får kommunepakken først. De andre ser planene.
+  const offerKommune = !b.managed && b.invoice_allowed;
   const free = b.free;
   const aiUsedUp = Boolean(free && free.ai_used_ore >= free.ai_limit_ore);
   const status = statusOf(b);
@@ -246,8 +269,8 @@ export function SubscriptionPage() {
                 : "Den gratis AI-bruken er brukt opp"
             }
             action={
-              <Button size="sm" variant="primary" onClick={() => scrollTo("planer")}>
-                Velg plan
+              <Button size="sm" variant="primary" onClick={() => scrollTo(offerKommune ? "kommune" : "planer")}>
+                {offerKommune ? "Se kommunepakken" : "Velg plan"}
               </Button>
             }
           >
@@ -312,6 +335,8 @@ export function SubscriptionPage() {
                     </span>{" "}
                     med {kr(plan.includedAiNok)} AI-bruk inkludert hver måned og plass til {plan.buildings} bygg.
                   </>
+                ) : kommune ? (
+                  "Kommunepakken etter avtale. Alle byggene og AI-bruken er med, og fakturaen kommer fra oss etter avtalen."
                 ) : b.managed ? (
                   "Abonnementet på denne kontoen er inkludert, og AI-bruken faktureres ikke."
                 ) : (
@@ -334,8 +359,8 @@ export function SubscriptionPage() {
             {isAdmin && (
               <div className="flex flex-wrap gap-2">
                 {trial && (
-                  <Button variant="accent" onClick={() => scrollTo("planer")}>
-                    Velg plan
+                  <Button variant="accent" onClick={() => scrollTo(offerKommune ? "kommune" : "planer")}>
+                    {offerKommune ? "Se kommunepakken" : "Velg plan"}
                   </Button>
                 )}
                 {subscribed && (
@@ -355,9 +380,15 @@ export function SubscriptionPage() {
             <HeroStat icon={<Sparkles className="size-4" />} label={`AI-bruk i ${month}`} value={formatOre(heroUsed)}>
               {subscribed ? `av ${formatOre(u.includedOre)} inkludert` : "Faktureres ikke"}
             </HeroStat>
-            <HeroStat icon={<Building2 className="size-4" />} label="Bygg" value={`${b.building_count} av ${b.building_limit}`}>
-              <MiniBar pct={(b.building_count / Math.max(1, b.building_limit)) * 100} />
-            </HeroStat>
+            {kommune ? (
+              <HeroStat icon={<Building2 className="size-4" />} label="Bygg" value={b.building_count.toLocaleString("nb-NO")}>
+                Alle byggene er med
+              </HeroStat>
+            ) : (
+              <HeroStat icon={<Building2 className="size-4" />} label="Bygg" value={`${b.building_count} av ${b.building_limit}`}>
+                <MiniBar pct={(b.building_count / Math.max(1, b.building_limit)) * 100} />
+              </HeroStat>
+            )}
             <HeroStat icon={<CalendarClock className="size-4" />} label="Ny måned" value={nextMonth}>
               {daysLeft === 1 ? "I morgen" : `Om ${daysLeft} dager`}
             </HeroStat>
@@ -390,7 +421,13 @@ export function SubscriptionPage() {
               />
             )}
             {subscribed && <ExtraMeter extra={u.extraOre} limit={u.limitOre} paused={u.paused} />}
-            {b.managed && <Meter label="AI-bruk" value={<span className="font-medium text-ink">{formatOre(u.billedOre)}</span>} hint="Faktureres ikke på denne kontoen." />}
+            {b.managed && (
+              <Meter
+                label="AI-bruk"
+                value={<span className="font-medium text-ink">{formatOre(u.billedOre)}</span>}
+                hint={kommune ? "Med i kommunepakken. Faktureres ikke i tillegg." : "Faktureres ikke på denne kontoen."}
+              />
+            )}
             {trial && free && (
               <>
                 <Meter
@@ -437,14 +474,19 @@ export function SubscriptionPage() {
           <DailyChart days={daily.data} />
         </Card>
 
+        {offerKommune && <KommuneOffer requestedAt={b.quote_requested_at} onAsk={() => setAsking(true)} />}
+
         {!b.managed && (
           <section id="planer" className="scroll-mt-6">
             <div className="flex flex-wrap items-end justify-between gap-3">
-              <SectionTitle title="Planer" subtitle="Bytt når som helst. Oppgraderinger gjelder med en gang." />
+              <SectionTitle
+                title={offerKommune ? "Eller start med en vanlig plan" : "Planer"}
+                subtitle={offerKommune ? "Med faktura og 30 dagers frist. Dere kan gå over til kommunepakken senere." : "Bytt når som helst. Oppgraderinger gjelder med en gang."}
+              />
               {yearly && <IntervalToggle value={interval} onChange={setPickedInterval} />}
             </div>
             <div className="mt-4 grid gap-4 @2xl:grid-cols-3">
-              {PLAN_IDS.map((id) => (
+              {SELF_SERVE_PLAN_IDS.map((id) => (
                 <PlanCard
                   key={id}
                   plan={PLANS[id]}
@@ -457,7 +499,11 @@ export function SubscriptionPage() {
             </div>
             <p className="mt-3 text-[13px] text-muted">
               {interval === "year" && "Med årlig betaling betales året på forskudd, og AI-bruken som er inkludert, fornyes hver måned. "}
-              {isAdmin ? `Trenger dere mer enn ${PLANS.pro.buildings} bygg? Ta kontakt, så setter vi opp en avtale.` : "En administrator kan starte eller bytte plan."}
+              {!isAdmin
+                ? "En administrator kan starte eller bytte plan."
+                : offerKommune
+                  ? null
+                  : `Trenger dere mer enn ${PLANS.pro.buildings} bygg? Ta kontakt, så setter vi opp en avtale.`}
             </p>
           </section>
         )}
@@ -513,6 +559,15 @@ export function SubscriptionPage() {
         )}
       </div>
       {dialog}
+      {asking && (
+        <QuoteModal
+          onClose={() => setAsking(false)}
+          onDone={() => {
+            setAsking(false);
+            void refetch();
+          }}
+        />
+      )}
       {invoicePlan && (
         <InvoiceModal
           plan={PLANS[invoicePlan]}
@@ -605,6 +660,103 @@ function InvoiceModal({ plan, interval, onClose, onDone }: { plan: Plan; interva
         </Field>
         <Field label="Deres referanse" hint="Bestillernummer, ressursnummer eller navn. Står på fakturaen." error={error}>
           <Input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="F.eks. 4512 eller Kari Nordmann" />
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+/** For kommuner, fylker og kommunale foretak: pris etter avtale, så de ber om tilbud i stedet for å kjøpe her */
+function KommuneOffer({ requestedAt, onAsk }: { requestedAt: number | null; onAsk: () => void }) {
+  const p = PLANS.kommune;
+  return (
+    <section id="kommune" className="scroll-mt-6 overflow-hidden rounded-2xl border border-accent/45 bg-linear-to-b from-accent-soft/80 to-panel to-60% p-6">
+      <div className="flex flex-col gap-5 @3xl:flex-row @3xl:items-start @3xl:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <Landmark className="size-4.5 text-accent" />
+            <h2 className="text-[19px] font-semibold tracking-[-0.01em]">Kommunepakken</h2>
+            <Badge tone="accent">Pris etter avtale</Badge>
+          </div>
+          <p className="mt-1.5 max-w-xl text-[13.5px] leading-relaxed text-ink-2">{p.blurb} Prisen settes etter antall bygg og hvor mye agentene skal gjøre.</p>
+          <ul className="mt-4 grid gap-x-6 gap-y-2 text-[13.5px] text-ink-2 @2xl:grid-cols-2">
+            {KOMMUNE_FEATURES.map((f) => (
+              <li key={f} className="flex gap-2">
+                <Check className="mt-0.5 size-4 shrink-0 text-ok" />
+                {f}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="flex shrink-0 flex-col items-start gap-2 @3xl:w-56">
+          {requestedAt ? (
+            <>
+              <Badge tone="ok" dot>
+                Forespørsel sendt {formatDate(requestedAt)}
+              </Badge>
+              <p className="text-[12.5px] leading-relaxed text-muted">Vi tar kontakt for å avtale pris og oppstart. Dere kan bruke Plank som før så lenge.</p>
+              <Button size="sm" variant="ghost" onClick={onAsk}>
+                Legg til noe i forespørselen
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="accent" icon={<Sparkles className="size-4" />} onClick={onAsk}>
+                Be om tilbud
+              </Button>
+              <p className="text-[12.5px] leading-relaxed text-muted">Uforpliktende. Vi tar kontakt og setter opp avtalen.</p>
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function QuoteModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const call = useOrgApi();
+  const toast = useToast();
+  const [phone, setPhone] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await call("/billing/quote", { method: "POST", body: { phone: phone.trim() || null, message: message.trim() || null } }, false);
+      toast("Takk! Vi tar kontakt om kommunepakken.", "ok");
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Kunne ikke sende forespørselen");
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Be om tilbud på kommunepakken"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Avbryt
+          </Button>
+          <Button variant="primary" loading={busy} onClick={() => void submit()}>
+            Send
+          </Button>
+        </>
+      }
+    >
+      <p className="text-[13.5px] leading-relaxed text-ink-2">Vi får navnet og e-posten din og ser hvor mange bygg dere har. Fyll inn resten hvis du vil.</p>
+      <div className="mt-4 flex flex-col gap-3">
+        <Field label="Telefon" hint="Valgfritt">
+          <Input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="F.eks. 900 00 000" autoFocus />
+        </Field>
+        <Field label="Melding" hint="Valgfritt. F.eks. hvilke avdelinger som skal bruke det, eller når dere vil starte." error={error}>
+          <Textarea rows={4} value={message} onChange={(e) => setMessage(e.target.value)} maxLength={1000} />
         </Field>
       </div>
     </Modal>

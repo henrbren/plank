@@ -66,6 +66,8 @@ export function countingEnv(): { env: Env; count: () => number; reset: () => voi
 export interface CallOptions {
   method?: string;
   body?: unknown;
+  /** Rått innhold (binærfiler) i stedet for JSON */
+  raw?: Uint8Array;
   /** Uten X-Plank-header (CSRF-sjekken) */
   noCsrf?: boolean;
   env?: Env;
@@ -77,10 +79,11 @@ export async function call(user: TestUser | null, path: string, opts: CallOption
   if (user) headers.cookie = user.cookie;
   if (!opts.noCsrf) headers["x-plank"] = "1";
   if (opts.body !== undefined) headers["content-type"] = "application/json";
+  if (opts.raw) headers["content-length"] = String(opts.raw.byteLength);
   const req = new Request(`http://localhost${path}`, {
     method: opts.method ?? "GET",
     headers,
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    body: opts.raw ? (opts.raw as BodyInit) : opts.body === undefined ? undefined : JSON.stringify(opts.body),
   });
   const ctx = createExecutionContext();
   const res = await worker.fetch(req, opts.env ?? testEnv, ctx);

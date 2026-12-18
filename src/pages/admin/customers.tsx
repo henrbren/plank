@@ -1,19 +1,39 @@
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Shield } from "lucide-react";
-import { PLAN_IDS, PLANS, type AdminOrg, type AdminTotals } from "@shared/types";
+import { Landmark, Shield } from "lucide-react";
+import { PLANS, SELF_SERVE_PLAN_IDS, type AdminOrg, type AdminTotals } from "@shared/types";
 import { BRANDS, type BrandId } from "@shared/brand";
 import { Badge, Card, EmptyState, ErrorState, Input, Loading, PageHeader, Select, Stat } from "@/components/ui";
 import { api } from "@/lib/api";
 import { formatDate, formatNumber, formatOre, formatOrgNr } from "@/lib/format";
 import { Ago, compare, StatusBadge, Table, Td, Th, useSort } from "./shared";
 
-type Filter = "all" | "paying" | "trial" | "past_due" | "canceled" | "unclaimed" | "over" | "suspended" | "legacy" | `brand:${BrandId}`;
+type Filter =
+  | "all"
+  | "paying"
+  | "trial"
+  | "past_due"
+  | "canceled"
+  | "unclaimed"
+  | "over"
+  | "suspended"
+  | "legacy"
+  | "public"
+  | "kommune"
+  | "quote"
+  | `brand:${BrandId}`;
+
+const kommuneActive = (o: AdminOrg) => o.plan === "kommune" && o.billing_status === "active";
+/** Ba om tilbud og har ikke fått pakken ennå */
+const wantsQuote = (o: AdminOrg) => Boolean(o.quote_requested_at) && !kommuneActive(o);
 
 const FILTERS: { value: Filter; label: string; test: (o: AdminOrg) => boolean }[] = [
   { value: "all", label: "Alle", test: () => true },
   { value: "paying", label: "Betaler", test: (o) => o.billing_status === "active" },
+  { value: "quote", label: "Vil ha tilbud på kommunepakken", test: wantsQuote },
+  { value: "kommune", label: "Kommunepakke", test: kommuneActive },
+  { value: "public", label: "Offentlig sektor", test: (o) => o.public_sector === 1 },
   { value: "trial", label: "Prøver (ikke startet/demo)", test: (o) => o.billing_status === "none" || o.billing_status === "demo" },
   { value: "past_due", label: "Forfalt betaling", test: (o) => o.billing_status === "past_due" },
   { value: "canceled", label: "Avsluttet abonnement", test: (o) => o.billing_status === "canceled" },
@@ -94,8 +114,33 @@ export function AdminHome() {
       <PageHeader
         icon={<Shield className="size-5" />}
         title="Kunder"
-        subtitle={`Organisasjoner, bygg og abonnement. ${PLAN_IDS.map((id) => `${PLANS[id].name} ${PLANS[id].priceNok.toLocaleString("nb-NO")} kr/mnd dekker ${PLANS[id].buildings} bygg`).join(", ")}.`}
+        subtitle={`Organisasjoner, bygg og abonnement. ${SELF_SERVE_PLAN_IDS.map((id) => `${PLANS[id].name} ${PLANS[id].priceNok.toLocaleString("nb-NO")} kr/mnd dekker ${PLANS[id].buildings} bygg`).join(", ")}. Kommunepakken har pris etter avtale og slås på hos kunden.`}
       />
+      {orgs.some(wantsQuote) && (
+        <Card className="mb-6 p-5">
+          <h2 className="flex items-center gap-2 text-[14px] font-semibold">
+            <Landmark className="size-4 text-accent" />
+            Vil ha tilbud på kommunepakken
+          </h2>
+          <p className="mt-1 mb-3 text-[13px] text-muted">Ta kontakt, avtal pris, og slå på pakken under Abonnement hos kunden.</p>
+          <ul className="divide-y divide-line rounded-lg border border-line">
+            {orgs.filter(wantsQuote).map((o) => (
+              <li key={o.id} className="flex items-center justify-between gap-3 px-3 py-2.5 text-[13.5px]">
+                <div className="min-w-0">
+                  <Link to={`/admin/orgs/${o.id}`} className="truncate font-medium hover:underline">
+                    {o.name}
+                  </Link>
+                  <div className="truncate text-[12px] text-muted">
+                    {o.org_nr ? `${formatOrgNr(o.org_nr)} · ` : ""}
+                    {formatNumber(o.buildings)} bygg · {o.owner_email ?? "uten eier"}
+                  </div>
+                </div>
+                <span className="shrink-0 text-[12px] text-muted">{o.quote_requested_at ? formatDate(o.quote_requested_at) : ""}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
       {queued.length > 0 && (
         <Card className="mb-6 p-5">
           <h2 className="text-[14px] font-semibold">Eldre kommuneforespørsler</h2>
@@ -181,6 +226,8 @@ export function AdminHome() {
                       {o.org_nr && <span>{formatOrgNr(o.org_nr)}</span>}
                       {o.brand && o.brand !== "plank" && <span>· {BRANDS[o.brand as BrandId]?.name ?? o.brand}</span>}
                       {o.legacy_source && <span>· fra Næringsmappa</span>}
+                      {o.public_sector === 1 && <Badge tone="neutral">Offentlig</Badge>}
+                      {wantsQuote(o) && <Badge tone="accent">Vil ha tilbud</Badge>}
                       {o.suspended_at && <Badge tone="bad">Stengt</Badge>}
                     </div>
                   </Td>
@@ -199,7 +246,7 @@ export function AdminHome() {
                   </Td>
                   <Td className="tabular-nums">
                     <span className={o.buildings > o.effective_limit ? "text-bad" : o.buildings >= o.effective_limit ? "text-warn" : ""}>{o.buildings}</span>
-                    <span className="text-muted"> / {o.effective_limit}</span>
+                    {!kommuneActive(o) && <span className="text-muted"> / {o.effective_limit}</span>}
                   </Td>
                   <Td className="tabular-nums">{formatNumber(o.documents)}</Td>
                   <Td className="tabular-nums">

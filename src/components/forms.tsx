@@ -23,7 +23,7 @@ import {
 import type { Document as SharedDocument } from "@shared/types";
 import { useOrg, useOrgApi, useOrgQuery } from "@/lib/app";
 import { formatBytes } from "@/lib/format";
-import { Button, Field, Input, Modal, Select, Textarea, useToast } from "./ui";
+import { Button, ButtonLink, Field, Input, Modal, Select, Textarea, useToast } from "./ui";
 
 type Values = Record<string, string>;
 
@@ -676,7 +676,9 @@ function TaskPhotos({ taskId }: { taskId: string }) {
   );
 }
 
-export function TaskFormModal({ open, onClose, task, defaults }: { open: boolean; onClose: () => void; task?: Task; defaults?: Partial<LocationValue> & { component_id?: string; type?: string } }) {
+export function TaskFormModal({ open, onClose, task, defaults }: { open: boolean; onClose: () => void; task?: Task; defaults?: Partial<LocationValue> & { component_id?: string; type?: string; description?: string } }) {
+  const { orgId } = useOrg();
+  const model = task?.description?.match(/\/o\/([\w-]+)\/models\/([\w-]+)\?element=([1-9]\d*)\b/);
   const call = useOrgApi();
   const toast = useToast();
   const [loc, setLoc] = useState<LocationValue>(emptyLoc());
@@ -691,7 +693,7 @@ export function TaskFormModal({ open, onClose, task, defaults }: { open: boolean
   const { values, bind } = useForm(
     {
       title: s(task?.title),
-      description: s(task?.description),
+      description: s(task?.description ?? defaults?.description),
       type: s(task?.type ?? defaults?.type ?? "vedlikehold"),
       status: s(task?.status ?? "open"),
       priority: s(task?.priority ?? "normal"),
@@ -755,6 +757,9 @@ export function TaskFormModal({ open, onClose, task, defaults }: { open: boolean
       <Field label="Beskrivelse">
         <Textarea rows={4} {...bind("description")} />
       </Field>
+      {model && model[1] === orgId && (
+        <ButtonLink size="sm" className="self-start" to={model[0]}>Vis i 3D</ButtonLink>
+      )}
       {task && <TaskPhotos taskId={task.id} />}
       <LocationPicker value={loc} onChange={setLoc} />
       <div className={grid2}>
@@ -785,7 +790,7 @@ export interface UploadDefaults extends Partial<LocationValue> {
   kind?: string;
 }
 
-export function UploadModal({ open, onClose, defaults, initialFiles }: { open: boolean; onClose: () => void; defaults?: UploadDefaults; initialFiles?: File[] }) {
+export function UploadModal({ open, onClose, defaults, initialFiles, ifcOnly, onModel }: { open: boolean; onClose: () => void; defaults?: UploadDefaults; initialFiles?: File[]; ifcOnly?: boolean; onModel?: (id: string) => void }) {
   const call = useOrgApi();
   const toast = useToast();
   const { canEdit } = useOrg();
@@ -814,12 +819,17 @@ export function UploadModal({ open, onClose, defaults, initialFiles }: { open: b
 
   const add = (list: FileList | null) => {
     if (!list) return;
+    if (ifcOnly && Array.from(list).some((f) => !/\.ifc$/i.test(f.name))) {
+      toast("Velg en IFC-fil med filendelsen .ifc.", "bad");
+      return;
+    }
     setFiles((f) => [...f, ...Array.from(list)]);
   };
 
   const upload = async () => {
     setBusy(true);
     let ok = 0;
+    const models: string[] = [];
     try {
       for (const [i, file] of files.entries()) {
         setProgress(`Laster opp ${i + 1} av ${files.length}: ${file.name}`);
@@ -829,11 +839,13 @@ export function UploadModal({ open, onClose, defaults, initialFiles }: { open: b
         for (const [k, v] of Object.entries(locPayload(loc))) if (v) form.set(k, v);
         if (defaults?.component_id) form.set("component_id", defaults.component_id);
         if (tagIds.length) form.set("tag_ids", tagIds.join(","));
-        await call("/documents", { form }, i === files.length - 1);
+        const doc = await call<{ id: string; kind: string }>("/documents", { form }, i === files.length - 1);
+        if (doc.kind === "ifc") models.push(doc.id);
         ok++;
       }
-      toast(`${ok} fil${ok === 1 ? "" : "er"} lastet opp – AI leser ${ok === 1 ? "den" : "dem"} i bakgrunnen`, "ok");
+      toast(models.length ? `${ok} fil${ok === 1 ? "" : "er"} lastet opp` : `${ok} fil${ok === 1 ? "" : "er"} lastet opp – AI leser ${ok === 1 ? "den" : "dem"} i bakgrunnen`, "ok");
       onClose();
+      if (models.length === 1 && ok === 1) onModel?.(models[0]!);
     } catch (err) {
       toast(err instanceof Error ? err.message : "Opplasting feilet", "bad");
     } finally {
@@ -847,7 +859,7 @@ export function UploadModal({ open, onClose, defaults, initialFiles }: { open: b
       open={open}
       onClose={onClose}
       size="lg"
-      title="Last opp dokumenter"
+      title={ifcOnly ? "Last opp IFC" : "Last opp dokumenter"}
       footer={
         <>
           {progress && <span className="mr-auto self-center text-[12.5px] text-muted">{progress}</span>}
@@ -877,8 +889,8 @@ export function UploadModal({ open, onClose, defaults, initialFiles }: { open: b
         >
           <Upload className="mb-2 size-6 text-muted" />
           <div className="text-[14px] font-medium">Slipp filer her, eller klikk for å velge</div>
-          <div className="mt-1 text-[12.5px] text-muted">PDF, Word, Excel, bilder, tekst og IFC-modeller · maks 95 MB per fil</div>
-          <input ref={inputRef} type="file" multiple className="hidden" onChange={(e) => add(e.target.files)} />
+          <div className="mt-1 text-[12.5px] text-muted">{ifcOnly ? "IFC-modeller" : "PDF, Word, Excel, bilder, tekst og IFC-modeller"} · maks 95 MB per fil</div>
+          <input ref={inputRef} type="file" accept={ifcOnly ? ".ifc" : undefined} multiple className="hidden" onChange={(e) => add(e.target.files)} />
         </div>
         {files.length > 0 && (
           <ul className="divide-y divide-line rounded-xl border border-line">
@@ -893,7 +905,7 @@ export function UploadModal({ open, onClose, defaults, initialFiles }: { open: b
             ))}
           </ul>
         )}
-        <Field label="Dokumenttype" hint="Står den på «Annet», foreslår Plank type, tittel og NS 3451-kode automatisk.">
+        {!ifcOnly && <Field label="Dokumenttype" hint="Står den på «Annet», foreslår Plank type, tittel og NS 3451-kode automatisk.">
           <Select value={kind} onChange={(e) => setKind(e.target.value)}>
             {Object.entries(DOCUMENT_KINDS).map(([k, v]) => (
               <option key={k} value={k}>
@@ -901,7 +913,7 @@ export function UploadModal({ open, onClose, defaults, initialFiles }: { open: b
               </option>
             ))}
           </Select>
-        </Field>
+        </Field>}
         <LocationPicker value={loc} onChange={setLoc} />
         {canEdit && (tags.data?.length ?? 0) > 0 && (
           <div className="flex flex-col gap-1.5">

@@ -23,7 +23,7 @@ Ressurser:
 - "documents.tags" {} → [{id, name, color, description, document_count}] dokumentmappene. color er et navn (stone, red, orange, amber, green, teal, blue, violet, pink) – vis det som en liten prikk, ikke som bakgrunn.
 - "documents.texts" {} → [{id, text}] utdrag fra starten og slutten av dokumentteksten, til firmanavn og datoer. Ikke hele dokumentet.
 - "ifc.models" {building_id?} → IFC-modeller med stats.by_type og stats.by_storey
-- "ifc.elements" {building_id?, type?, storey?, q?, limit?} → [{guid, ifc_type, name, storey, props}]
+- "ifc.elements" {building_id?, document_id?, type?, storey?, q?, limit?} → [{document_id, express_id, guid, ifc_type, name, storey, props}]. Åpne et treff i 3D med \`plank.open("model", rad.document_id, rad.express_id)\`.
 - "laft.status" {} → tilkobling
 - "laft.buildings" {} → bygg i LAFT (plankBuildingId når hentet inn)
 - "laft.building" {id} → etasjer og rom
@@ -162,6 +162,7 @@ Data er organisert som eiendom → bygg → etasje → rom. Et bygg kan også de
 - Slå opp fakta med verktøyene før du svarer. Finn aldri på tall, datoer, produktdata, serviceintervaller eller krav. Hvis noe ikke finnes i dataene, si det.
 - Spørsmål om et dokument besvares fra teksten. Kall read_document. Den leser filen ferdig hvis teksten ikke er klar. Ikke si at dokumentet behandles før verktøyet har svart.
 - Henvis til kilder og objekter med lenker på formen [navn](plank://type/ID), der type er document, building, part, floor, room, property, component, task eller artifact.
+- Bruk ifc_overview og query_ifc_elements for BIM. Lenk til [3D-modellen](plank://model/DOKUMENTID) eller et konkret treff med [Vis i 3D](plank://model/DOKUMENTID/EXPRESS_ID). Bruk document_id og express_id fra samme treff. Begge lenkene kan åpnes med open_in_app.
 - Når brukeren vil se, åpne eller gå til noe, bruk open_in_app så skjermen deres bytter dit. Lenk i tillegg i svaret.
 - «Vedlegg:» nederst i en melding er filer brukeren nettopp lastet opp til Dokumenter (plank://document/ID). Les dem med read_document. Teksten kan bruke litt tid før den er klar.
 - Faste skjermer er ikke sider (artifacts). Lenk slik: [Utleie](plank://nav/utleie) og [en sak](plank://desk/SAKID). Navn: utleie, pult, oversikt, drift, kart, tasks, documents, components, artifacts, agents, hjelp, boligmappa, laft, settings, tilganger, abonnement. ${lease ? "Utleie er forsiden. pult peker samme sted. Drift er FDV-oversikten." : "Oversikt er forsiden. Utleie vises først når den er satt opp. pult peker samme sted."}
@@ -218,5 +219,9 @@ export function contextBlock(ctx: FocusContext | null | undefined, detail: strin
     artifact: "siden (artifact)",
   };
   const what = `${names[ctx.type] ?? ctx.type}${ctx.label ? ` «${ctx.label}»` : ""}${ctx.id ? ` (plank://${ctx.type}/${ctx.id})` : ""}`;
-  return `<kontekst>${todayLine()}\nBrukeren ser nå på ${what} i Plank.${detail ? `\n${detail}` : ""}</kontekst>`;
+  const bim = ctx.bim;
+  const view = bim
+    ? ` 3D-viseren er åpen på plank://model/${bim.documentId}${bim.elementId ? `/${bim.elementId}` : ""}${bim.storey ? ` i «${bim.storey}»` : ""}. Avgrens query_ifc_elements til denne document_id. Bruk også registeret, oppgaver, sider og dokumentasjon for stedet.`
+    : "";
+  return `<kontekst>${todayLine()}\nBrukeren ser nå på ${what} i Plank.${view}${detail ? `\n${detail}` : ""}</kontekst>`;
 }

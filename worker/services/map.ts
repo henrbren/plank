@@ -8,7 +8,8 @@ import { now } from "../lib/util";
 const GEO_URL = "https://ws.geonorge.no/adresser/v1/sok";
 const PARCEL_URL = "https://ws.geonorge.no/eiendom/v1/geokoding";
 /** Nye oppslag per forespørsel, så kartet svarer selv om porteføljen er stor. */
-const LOOKUP_LIMIT = 16;
+/** Adresser per kall. Hvert svar har alle punktene, så store porteføljer skal ikke trenge hundre kall. WALL_MS er taket. */
+const LOOKUP_LIMIT = 48;
 const PARALLEL = 4;
 const WALL_MS = 10_000;
 const CALL_MS = 6_000;

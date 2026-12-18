@@ -32,7 +32,8 @@ import { cn, Input, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useBrand } from "@/lib/brand";
 import { formatOrgNr } from "@/lib/format";
-import { PLAN_IDS, PLANS } from "@shared/types";
+import { KOMMUNE_FEATURES, PLANS, SELF_SERVE_PLAN_IDS } from "@shared/types";
+import { SUPPLIER_PORTAL } from "@shared/features";
 import type { Brand } from "@shared/brand";
 import { LegalLinks } from "./legal";
 
@@ -241,8 +242,8 @@ function Faq({ items }: { items: { q: string; a: ReactNode }[] }) {
 function Pricing() {
   const popular = "standard";
   return (
-    <div className="mt-12 grid gap-4 md:grid-cols-3">
-      {PLAN_IDS.map((id) => {
+    <div className="mt-12 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      {SELF_SERVE_PLAN_IDS.map((id) => {
         const p = PLANS[id];
         const hot = id === popular;
         return (
@@ -266,7 +267,7 @@ function Pricing() {
               </li>
               <li className="flex gap-2">
                 <Check className="mt-0.5 size-4 shrink-0 text-ok" />
-                Ubegrenset med brukere og leverandører
+                {SUPPLIER_PORTAL ? "Ubegrenset med brukere og leverandører" : "Ubegrenset med brukere"}
               </li>
               <li className="flex gap-2">
                 <Check className="mt-0.5 size-4 shrink-0 text-ok" />
@@ -285,13 +286,46 @@ function Pricing() {
           </div>
         );
       })}
-      <p className="text-[14px] text-ink-2 md:col-span-3">
-        Alle starter gratis: AI-en leser de 25 første dokumentene uten at du trenger kort. Flere enn 50 bygg, kommune eller rammeavtale?{" "}
+      <KommuneCard />
+      <p className="text-[14px] text-ink-2 md:col-span-2 xl:col-span-4">
+        Alle starter gratis: AI-en leser de 25 første dokumentene uten at du trenger kort. Flere enn {PLANS.pro.buildings} bygg eller rammeavtale?{" "}
         <a href={`mailto:${CONTACT}`} className="font-medium text-accent underline-offset-2 hover:underline">
           Ta kontakt
         </a>
         , så finner vi en pris som passer.
       </p>
+    </div>
+  );
+}
+
+const KOMMUNE_MAIL = `mailto:${CONTACT}?subject=${encodeURIComponent("Kommunepakke")}&body=${encodeURIComponent("Kommune og org.nr.:\nOmtrent antall bygg:\nKontaktperson og telefon:\n")}`;
+
+function KommuneCard() {
+  const p = PLANS.kommune;
+  return (
+    <div className="relative flex flex-col rounded-2xl border border-ink/80 bg-ink p-7 text-panel">
+      <span className="absolute -top-3 left-7 rounded-full bg-panel px-2.5 py-0.5 text-[12px] font-semibold text-ink">Offentlig sektor</span>
+      <h3 className="flex items-center gap-2 text-[18px] font-semibold">
+        <Landmark className="size-4.5" />
+        {p.name}
+      </h3>
+      <p className="mt-1 text-[14px] text-panel/75">{p.blurb}</p>
+      <div className="mt-6 text-[30px] leading-[40px] font-semibold tracking-tight">Pris etter avtale</div>
+      <p className="mt-1.5 text-[13px] text-panel/60">Etter antall bygg og hvor mye agentene skal gjøre.</p>
+      <ul className="mt-6 flex-1 space-y-2.5 text-[14.5px]">
+        {KOMMUNE_FEATURES.map((f) => (
+          <li key={f} className="flex gap-2">
+            <Check className="mt-0.5 size-4 shrink-0 text-accent" />
+            {f}
+          </li>
+        ))}
+      </ul>
+      <a
+        href={KOMMUNE_MAIL}
+        className="mt-7 inline-flex h-11 items-center justify-center rounded-xl bg-panel text-[15px] font-semibold text-ink transition hover:bg-panel-2"
+      >
+        Ta kontakt
+      </a>
     </div>
   );
 }
@@ -410,9 +444,11 @@ function Footer({ lines }: { lines: string[] }) {
           <Link to="/login" className="hover:text-ink">
             Logg inn
           </Link>
-          <Link to="/login?next=/leverandor" className="hover:text-ink">
-            For leverandører
-          </Link>
+          {SUPPLIER_PORTAL && (
+            <Link to="/login?next=/leverandor" className="hover:text-ink">
+              For leverandører
+            </Link>
+          )}
           <a href={`mailto:${CONTACT}`} className="hover:text-ink">
             Kontakt
           </a>
@@ -430,7 +466,7 @@ function PlankLanding() {
       nav={[
         { href: "#slik", label: "Slik virker det" },
         { href: "#funksjoner", label: "Funksjoner" },
-        { href: "#leverandorer", label: "Leverandører" },
+        ...(SUPPLIER_PORTAL ? [{ href: "#leverandorer", label: "Leverandører" }] : []),
         { href: "#priser", label: "Priser" },
         { href: "#sporsmal", label: "Spørsmål" },
       ]}
@@ -539,7 +575,7 @@ function PlankLanding() {
         </div>
       </Section>
 
-      <SuppliersBand />
+      {SUPPLIER_PORTAL && <SuppliersBand />}
 
       <DemoBand />
 
@@ -562,10 +598,14 @@ function PlankLanding() {
               q: "Hva skjer med dataene våre?",
               a: "Dere eier dataene, og kan laste ned dokumentene når dere vil. Dokumentene brukes ikke til å trene AI-modeller. Tilgangen styres per eiendom og bygg, og alt som endres, blir logget.",
             },
-            {
-              q: "Kan leverandører laste opp?",
-              a: "Ja. Inviter dem med e-post, eller la dem be om tilgang med organisasjonsnummeret deres. De ser bare byggene og det de selv har lagt inn, og det er gratis for dem.",
-            },
+            ...(SUPPLIER_PORTAL
+              ? [
+                  {
+                    q: "Kan leverandører laste opp?",
+                    a: "Ja. Inviter dem med e-post, eller la dem be om tilgang med organisasjonsnummeret deres. De ser bare byggene og det de selv har lagt inn, og det er gratis for dem.",
+                  },
+                ]
+              : []),
             {
               q: "Hva koster det å prøve?",
               a: "Ingenting. AI-en leser de 25 første dokumentene gratis, og du trenger ikke legge inn kort. Når dere vil ha med alt, velger dere plan etter antall bygg.",
@@ -941,7 +981,9 @@ function NaeringsmappaLanding() {
           <Feature icon={<FileText className="size-5" />} title="Hele arkivet, søkbart" body="Søk i teksten i alle dokumenter, på tvers av bygg. Hvert dokument får sammendrag, type og plassering." />
           <Feature icon={<MessageSquareText className="size-5" />} title="Spør dokumentene" body="«Når ble sprinkleranlegget i Lager 2 kontrollert sist?» Agenten svarer og viser hvilket dokument svaret står i." />
           <Feature icon={<BellRing className="size-5" />} title="Frister og service" body="Garantier, kontroller og serviceintervaller hentes fra dokumentene. Dere får beskjed før noe går ut." />
-          <Feature icon={<Truck className="size-5" />} title="Leverandører laster opp selv" body="Rørlegger, elektriker og entreprenør legger dokumentasjonen rett i riktig bygg. De ser bare det de selv har lagt inn." />
+          {SUPPLIER_PORTAL && (
+            <Feature icon={<Truck className="size-5" />} title="Leverandører laster opp selv" body="Rørlegger, elektriker og entreprenør legger dokumentasjonen rett i riktig bygg. De ser bare det de selv har lagt inn." />
+          )}
           <Feature icon={<Share2 className="size-5" />} title="Del med en lenke" body="Send en mappe til forsikringsselskapet, banken eller leietakeren. Mottakeren trenger ingen konto." />
           <Feature icon={<KeyRound className="size-5" />} title="Tilgang per bygg" body="Forvalter, driftsleder og innleide får tilgang til byggene de jobber med, med lesetilgang og sluttdato." />
         </div>
@@ -984,7 +1026,7 @@ function NaeringsmappaLanding() {
         </div>
       </section>
 
-      <SuppliersBand />
+      {SUPPLIER_PORTAL && <SuppliersBand />}
 
       <Section id="priser" kicker="Priser" title="Enkel pris per portefølje." lead="Velg etter hvor mange bygg dere har. Alle funksjoner er med i alle planer." center className="bg-panel-2/60">
         <Pricing />

@@ -261,10 +261,16 @@ async function unitsForBuildings(env: Env, orgId: string, buildings: { id: strin
     if (b.boligmappa_number) byBmn.set(b.boligmappa_number, b.id);
     if (b.building_number && !byNumber.has(b.building_number)) byNumber.set(b.building_number, b.id);
   }
+  // Bare boenhetene til disse byggene. Store kunder har tusenvis, og siden viser ett bygg eller én eiendom.
   const rows = await all<PlaceUnit & { building_bmn: string | null; building_number: string | null }>(
     env.DB,
-    `SELECT bmn, name, unit_number, address, building_bmn, building_number FROM bm_units WHERE org_id = ? ORDER BY unit_number, name`,
+    `SELECT bmn, name, unit_number, address, building_bmn, building_number FROM bm_units WHERE org_id = ?1 AND building_bmn IN (SELECT value FROM json_each(?2))
+     UNION
+     SELECT bmn, name, unit_number, address, building_bmn, building_number FROM bm_units WHERE org_id = ?1 AND building_number IN (SELECT value FROM json_each(?3))
+     ORDER BY unit_number, name`,
     orgId,
+    JSON.stringify([...byBmn.keys()]),
+    JSON.stringify([...byNumber.keys()]),
   );
   const seen = new Set<string>();
   const units: PlaceUnit[] = [];

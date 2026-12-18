@@ -31,6 +31,14 @@ export function TrialNote({ children, className }: { children: ReactNode; classN
 const kr = (n: number) => `${n.toLocaleString("nb-NO")} kr`;
 
 export function HomeTrialNote() {
+  const billing = useOrgQuery<BillingInfo>("/billing");
+  if (billing.data?.invoice_allowed) {
+    return (
+      <TrialNote>
+        Det som er lagt inn, blir liggende. For kommuner og fylker har vi en egen kommunepakke med alle byggene, faktura og pris etter avtale. <PlanLink>Se kommunepakken</PlanLink>
+      </TrialNote>
+    );
+  }
   return (
     <TrialNote>
       Det som er lagt inn, blir liggende. Basis er {kr(PLANS.basis.priceNok)}/mnd med {kr(PLANS.basis.includedAiNok)} AI-bruk og {PLANS.basis.buildings} bygg. Standard er {kr(PLANS.standard.priceNok)}/mnd med {kr(PLANS.standard.includedAiNok)} og {PLANS.standard.buildings} bygg. Pro er {kr(PLANS.pro.priceNok)}/mnd med {kr(PLANS.pro.includedAiNok)} og {PLANS.pro.buildings} bygg, inkl. mva. Årlig betaling gir {YEAR_SAVING_PCT} % rabatt. <PlanLink>Se planene</PlanLink>

@@ -61,9 +61,10 @@ import { UsageMeter } from "@/features/billing/UsageMeter";
 import { BackgroundImport } from "@/features/onboarding/Funnel";
 import { useBrand } from "@/lib/brand";
 import { useNavFlags } from "@/lib/modules";
-import { AgentPanelProvider, FocusProvider, OrgProvider, useAgentPanel, useMe, useOrg, useOrgQuery, useTheme } from "@/lib/app";
+import { AgentPanelProvider, FocusProvider, OrgProvider, useAgentPanel, useFocus, useMe, useOrg, useOrgQuery, useTheme } from "@/lib/app";
 import { api } from "@/lib/api";
 import { formatDate } from "@/lib/format";
+import { useProgressive } from "@/lib/progressive";
 import { Logo } from "./domain";
 import { cn, IconButton, Loading, Menu, MenuItem } from "./ui";
 import { AgentPanel } from "@/features/chat/AgentPanel";
@@ -92,7 +93,9 @@ export function OrgLayout() {
   if (me.error || !me.data) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname)}`} replace />;
   const org = member ?? support.data;
   if (!org) return <Navigate to="/" replace />;
-  if (org.suspended && !me.data.platformAdmin) return <SuspendedOrg name={org.name} others={me.data.orgs.filter((o) => o.id !== org.id && !o.suspended)} />;
+  if (org.suspended && !me.data.platformAdmin) {
+    return <SuspendedOrg name={org.name} laft={Boolean(org.laft_customer)} others={me.data.orgs.filter((o) => o.id !== org.id && !o.suspended)} />;
+  }
   try {
     localStorage.setItem("plank-last-org", org.id);
   } catch {
@@ -118,12 +121,33 @@ export function OrgLayout() {
   );
 }
 
-function SuspendedOrg({ name, others }: { name: string; others: OrgSummary[] }) {
+function SuspendedOrg({ name, laft, others }: { name: string; laft: boolean; others: OrgSummary[] }) {
   return (
     <div className="mx-auto max-w-md px-6 py-24 text-center">
       <Lock className="mx-auto size-8 text-muted" />
-      <h1 className="mt-4 text-[20px] font-semibold">{name} er stengt</h1>
-      <p className="mt-2 text-[14px] text-muted">Kontoen er midlertidig stengt. Ta kontakt med Plank for å åpne den igjen.</p>
+      {laft ? (
+        <>
+          <h1 className="mt-4 text-[20px] font-semibold">{name} er allerede kunde hos LAFT</h1>
+          <p className="mt-2 text-[14px] leading-relaxed text-muted">
+            Kommunen bruker LAFT Kommune, så den skal ikke ligge her. Logg inn i LAFT Kommune i stedet. Har du spørsmål, skriv til{" "}
+            <a href="mailto:hei@mappa.laft.io" className="text-accent hover:underline">
+              hei@mappa.laft.io
+            </a>
+            .
+          </p>
+          <a
+            href="https://kommune.laft.io"
+            className="mt-5 inline-flex h-10 items-center justify-center rounded-lg bg-ink px-4 text-[14px] font-medium text-panel hover:opacity-90"
+          >
+            Gå til LAFT Kommune
+          </a>
+        </>
+      ) : (
+        <>
+          <h1 className="mt-4 text-[20px] font-semibold">{name} er stengt</h1>
+          <p className="mt-2 text-[14px] text-muted">Kontoen er midlertidig stengt. Ta kontakt med Plank for å åpne den igjen.</p>
+        </>
+      )}
       {others.length > 0 && (
         <div className="mt-6 flex flex-col gap-1.5">
           {others.map((o) => (
@@ -199,8 +223,10 @@ function Shell() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const onArtifact = /\/artifacts\/[^/]+$/.test(location.pathname);
-  // Dokumentutforskeren fyller hele flaten og har egen luft nederst
-  const fullHeight = onArtifact || /\/documents$/.test(location.pathname);
+  const { focus } = useFocus();
+  const onModel = /\/models\/[^/]+$/.test(location.pathname);
+  const inBim = onModel || (!!focus.bim && /\/buildings\/[^/]+$/.test(location.pathname) && params.get("tab") === "bim" && !params.has("side"));
+  const fullHeight = onArtifact || inBim || /\/documents$/.test(location.pathname);
 
   useEffect(() => setNavOpen(false), [location.pathname]);
 
@@ -275,7 +301,7 @@ function Shell() {
               {panel.unread && <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-accent ring-2 ring-panel" />}
             </IconButton>
           </div>
-          <div className={cn("@container min-h-0 flex-1 overflow-y-auto", !panel.open && !fullHeight && "lg:pb-20")}>
+          <div className={cn("@container min-h-0 flex-1 overflow-y-auto", onModel && "flex flex-col", !panel.open && !fullHeight && "lg:pb-20")}>
             <NextStepBar />
             <Outlet />
           </div>
@@ -283,7 +309,7 @@ function Shell() {
 
         {/* Agentpanel */}
         <AgentPanel />
-        {!panel.open && !onArtifact && (
+        {!panel.open && !onArtifact && !inBim && (
           <button
             onClick={() => panel.setOpen(true)}
             className="fixed right-5 bottom-5 z-20 hidden items-center gap-2 rounded-full border border-line bg-ink px-4 py-2.5 text-[13.5px] font-medium text-bg shadow-pop transition-transform hover:scale-[1.03] lg:flex"
@@ -727,7 +753,7 @@ function buildingDeep(building: TreeBuilding, q: string) {
 }
 
 function pathHas(pathname: string, kind: string, id: string) {
-  return pathname.includes(`/${kind}/${id}`);
+  return `${pathname}/`.includes(`/${kind}/${id}/`);
 }
 
 function floorPinned(floor: TreeFloor, pathname: string) {
@@ -785,6 +811,12 @@ function Portfolio({
   const many = properties.length > 4 || buildingCount > 8;
   const fallbackOpen = properties.length <= 4;
   const visible = useMemo(() => (q ? filterPortfolio(properties, q) : properties), [properties, q]);
+  const list = useProgressive(visible.length, q, 80);
+  const currentAt = useMemo(() => visible.findIndex((property) => propertyPinned(property, location.pathname)), [visible, location.pathname]);
+  const { showUpTo } = list;
+  useEffect(() => {
+    if (currentAt >= 0) showUpTo(currentAt);
+  }, [currentAt, showUpTo]);
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -795,7 +827,7 @@ function Portfolio({
       if (top < 0 || top > parent.clientHeight - el.clientHeight) parent.scrollTop += top - 8;
     });
     return () => cancelAnimationFrame(frame);
-  }, [location.pathname, visible]);
+  }, [location.pathname, visible, currentAt < list.shown]);
 
   return (
     <>
@@ -880,9 +912,10 @@ function Portfolio({
           </div>
         )}
         {tree && tree.length > 0 && visible.length === 0 && <div className="px-2.5 py-2 text-[12.5px] text-nav-muted">Ingen treff i porteføljen</div>}
-        {visible.map((property) => (
+        {visible.slice(0, list.shown).map((property) => (
           <PropertyNode key={property.id} property={property} fallbackOpen={fallbackOpen} q={q} />
         ))}
+        {list.more && <div ref={list.sentinel} className="h-px" aria-hidden />}
       </div>
       {explorer !== null && <PortfolioExplorer tree={properties} initialQuery={explorer} onClose={() => setExplorer(null)} />}
     </>

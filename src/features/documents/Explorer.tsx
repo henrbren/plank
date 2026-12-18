@@ -34,6 +34,7 @@ import {
 import { DOCUMENT_KINDS, type DocumentKind, type DocumentPlace, type DocumentRow, type DocumentTag, type SearchHit } from "@shared/types";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { formatDate } from "@/lib/format";
+import { useProgressive } from "@/lib/progressive";
 import { Button, IconButton, Input, Menu, MenuItem, Modal, Skeleton, cn, useConfirm, useToast } from "@/components/ui";
 import { LocationPicker, UploadModal, type LocationValue, type UploadDefaults } from "@/components/forms";
 import { AiCoverage, AiStateIcon, useAiActions } from "./ai";
@@ -308,6 +309,12 @@ function ExplorerNav({
     if (!needle) return true;
     return [p.name, p.address, p.number, ...(buildingsOf.get(p.id) ?? []).flatMap((b) => [b.name, b.address, b.number, ...(b.unit_numbers ?? [])])].join(" ").toLocaleLowerCase("nb").includes(needle);
   });
+  const placeList = useProgressive(shownProps.length, needle, 100);
+  const currentAt = currentProperty ? shownProps.findIndex((p) => p.id === currentProperty) : -1;
+  const { showUpTo } = placeList;
+  useEffect(() => {
+    if (currentAt >= 0) showUpTo(currentAt);
+  }, [currentAt, showUpTo]);
   const kinds = (Object.keys(DOCUMENT_KINDS) as DocumentKind[]).filter((k) => (counts.kind.get(k) ?? 0) > 0);
 
   return (
@@ -392,7 +399,7 @@ function ExplorerNav({
               <Input value={placeQ} onChange={(e) => setPlaceQ(e.target.value)} placeholder="Finn eiendom eller bygg" className="h-7.5 text-[12.5px]" aria-label="Finn eiendom eller bygg" />
             </div>
           )}
-          {shownProps.map((p) => {
+          {shownProps.slice(0, placeList.shown).map((p) => {
             const buildings = (buildingsOf.get(p.id) ?? []).filter((b) => (counts.building.get(b.id) ?? 0) > 0 || !b.files_ready);
             const expanded = open.has(p.id) || Boolean(needle);
             return (
@@ -442,6 +449,7 @@ function ExplorerNav({
               </div>
             );
           })}
+          {placeList.more && <div ref={placeList.sentinel} className="h-px" aria-hidden />}
           {counts.loose > 0 && (
             <div className="pl-6">
               <NavItem active={is({ type: "loose" })} icon={<MapPinOff className="size-4" />} label="Uten plassering" count={counts.loose} onClick={() => onSection({ type: "loose" })} />
@@ -790,9 +798,10 @@ export function DocumentExplorer() {
 
   const rowsQ = useDocumentRows();
   const tagsQ = useDocumentTags();
+  // Stedslista er stor hos store kunder og står i «henter» så lenge Boligmappa-overføringen varer. Sjelden er nok.
   const catalogQ = useOrgQuery<DocumentPlace[]>("/documents/catalog", {
     staleTime: 30_000,
-    refetchInterval: (q) => ((q.state.data as DocumentPlace[] | undefined)?.some((p) => !p.files_ready) ? 8000 : false),
+    refetchInterval: (q) => ((q.state.data as DocumentPlace[] | undefined)?.some((p) => !p.files_ready) ? 30_000 : false),
   });
   const agents = useOrgQuery<{ id: string; template: string | null }[]>("/agents", { staleTime: 60_000 });
   const rows = useMemo(() => rowsQ.data ?? [], [rowsQ.data]);
@@ -803,6 +812,11 @@ export function DocumentExplorer() {
   const counts = useMemo(() => countRows(rows, catalog), [rows, catalog]);
   const working = counts.ai > 0 && rows.some((r) => aiBusy(r.ai));
   const aiStatus = useAiStatus(working);
+  const aiBusyNow = aiStatus.data ? aiStatus.data.queued + aiStatus.data.processing : null;
+  const { refetch: refetchRows } = rowsQ;
+  useEffect(() => {
+    if (aiBusyNow === 0 && working) void refetchRows();
+  }, [aiBusyNow, working, refetchRows]);
 
   const [view, setView] = useStored<View>("plank-docs-view", "grid", VIEWS);
   const [sort, setSort] = useStored<SortKey>("plank-docs-sort", "new", SORT_KEYS);
@@ -870,6 +884,8 @@ export function DocumentExplorer() {
     const pos = new Map(sorted.map((r, i) => [r.id, i]));
     return scored.sort((a, b) => b.score - a.score || a.i - b.i || pos.get(a.r.id)! - pos.get(b.r.id)!).map((x) => x.r);
   }, [sectionRows, kindFilter, unreadOnly, debounced, hits, sort]);
+  const { shown, more, sentinel, showUpTo } = useProgressive(visible.length, `${sKey}|${kindFilter}|${unreadOnly}|${debounced}|${sort}|${view}|${tab}`);
+  const shownRows = useMemo(() => visible.slice(0, shown), [visible, shown]);
 
   const activeRow = activeId ? rows.find((r) => r.id === activeId) ?? null : null;
   useEffect(() => {
@@ -1107,18 +1123,22 @@ export function DocumentExplorer() {
           const cols = getComputedStyle(listRef.current).gridTemplateColumns.split(" ").filter(Boolean).length || 1;
           step *= cols;
         }
-        const next = visible[Math.max(0, Math.min(visible.length - 1, idx === -1 ? 0 : idx + step))];
+        const nextIndex = Math.max(0, Math.min(visible.length - 1, idx === -1 ? 0 : idx + step));
+        const next = visible[nextIndex];
         if (!next) return;
         e.preventDefault();
-        const el = listRef.current?.querySelector<HTMLElement>(`[data-doc="${next.id}"]`);
-        el?.focus();
-        el?.scrollIntoView({ block: "nearest" });
+        showUpTo(nextIndex);
+        requestAnimationFrame(() => {
+          const el = listRef.current?.querySelector<HTMLElement>(`[data-doc="${next.id}"]`);
+          el?.focus();
+          el?.scrollIntoView({ block: "nearest" });
+        });
         if (wide) setActiveId(next.id);
       }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [viewerId, q, selected, activeId, tab, visible, view, wide]);
+  }, [viewerId, q, selected, activeId, tab, visible, view, wide, showUpTo]);
 
   // ─── Handlinger ────────────────────────────────────────────────────────────
 
@@ -1518,7 +1538,7 @@ export function DocumentExplorer() {
                 empty
               ) : view === "grid" ? (
                 <div ref={listRef} className="grid grid-cols-[repeat(auto-fill,minmax(188px,1fr))] gap-3" role="listbox" aria-multiselectable aria-label="Dokumenter">
-                  {visible.map((r) => (
+                  {shownRows.map((r) => (
                     <DocCard key={r.id} {...itemProps(r)} orgId={orgId} />
                   ))}
                 </div>
@@ -1538,11 +1558,12 @@ export function DocumentExplorer() {
                     {cols.date && <span className="w-20 text-right">Lagt til</span>}
                     <span className="w-7" />
                   </div>
-                  {visible.map((r) => (
+                  {shownRows.map((r) => (
                     <DocListRow key={r.id} {...itemProps(r)} cols={cols} />
                   ))}
                 </div>
               )}
+              {!loading && tab === "files" && more && <div ref={sentinel} className="h-px" aria-hidden />}
               {!loading && tab === "files" && visible.length > 0 && (
                 <p className="mt-4 text-center text-[12px] text-muted">
                   {debounced ? `${countLabel(visible.length, "treff", "treff")}` : countLabel(visible.length)}

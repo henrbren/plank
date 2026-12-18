@@ -11,6 +11,7 @@ import { queueVectorPurge, semanticSearch, type SemanticHit } from "../lib/vecto
 import { DOCUMENT_KINDS, type Document, type DocumentBrief, type DocumentPlace, type DocumentRow, type SearchHit } from "../../shared/types";
 import { assertCanEdit, scopeSql, sees } from "../lib/access";
 import { resolveWritableLocation } from "./portfolio";
+import { queueIfcViewPurge } from "./ifcViews";
 
 export const documentPatchSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
@@ -173,10 +174,12 @@ async function incomingBriefs(
   orgId: string,
   filter: { buildingId: string | null; propertyId: string | null },
 ): Promise<DocumentBrief[]> {
+  // Med bygg eller eiendom leses bare det som hører til dem. Uten filter er det hele organisasjonen.
+  const placeSql = filter.buildingId ? ` AND id = ?2` : filter.propertyId ? ` AND property_id = ?2` : "";
   const buildings = await all<{ id: string; property_id: string; name: string; boligmappa_number: string | null; building_number: string | null }>(
     env.DB,
-    `SELECT id, property_id, name, boligmappa_number, building_number FROM buildings WHERE org_id = ?`,
-    orgId,
+    `SELECT id, property_id, name, boligmappa_number, building_number FROM buildings WHERE org_id = ?1${placeSql}`,
+    ...(placeSql ? [orgId, filter.buildingId ?? filter.propertyId] : [orgId]),
   );
   const visible = buildings.filter((b) => sees({ building_id: b.id, property_id: b.property_id }));
   const wanted = visible.filter((b) => {
@@ -187,25 +190,45 @@ async function incomingBriefs(
   if (wanted.length === 0) return [];
   const byBmn = new Map<string, (typeof wanted)[number]>();
   for (const b of wanted) if (b.boligmappa_number) byBmn.set(b.boligmappa_number, b);
-  const units = await all<{ bmn: string; building_bmn: string | null; building_number: string | null }>(
-    env.DB,
-    `SELECT bmn, building_bmn, building_number FROM bm_units WHERE org_id = ?`,
-    orgId,
-  );
   const byNumber = new Map<string, (typeof wanted)[number]>();
   for (const b of wanted) if (b.building_number && !byNumber.has(b.building_number)) byNumber.set(b.building_number, b);
+  const units = placeSql
+    ? await all<{ bmn: string; building_bmn: string | null; building_number: string | null }>(
+        env.DB,
+        `SELECT bmn, building_bmn, building_number FROM bm_units WHERE org_id = ?1 AND building_bmn IN (SELECT value FROM json_each(?2))
+         UNION
+         SELECT bmn, building_bmn, building_number FROM bm_units WHERE org_id = ?1 AND building_number IN (SELECT value FROM json_each(?3))`,
+        orgId,
+        JSON.stringify([...byBmn.keys()]),
+        JSON.stringify([...byNumber.keys()]),
+      )
+    : await all<{ bmn: string; building_bmn: string | null; building_number: string | null }>(env.DB, `SELECT bmn, building_bmn, building_number FROM bm_units WHERE org_id = ?`, orgId);
   const unitBuilding = new Map<string, (typeof wanted)[number]>();
   for (const u of units) {
     const parent = (u.building_bmn ? byBmn.get(u.building_bmn) : undefined) ?? (u.building_number ? byNumber.get(u.building_number) : undefined);
     if (parent) unitBuilding.set(u.bmn, parent);
   }
-  const docs = await all<{ remote_id: string; title: string; filename: string | null; owner_kind: string; owner_bmn: string }>(
-    env.DB,
-    `SELECT remote_id, title, filename, owner_kind, owner_bmn FROM bm_documents
-     WHERE org_id = ? AND imported_document_id IS NULL AND error IS NULL
-     ORDER BY title LIMIT 2000`,
-    orgId,
-  );
+  // Med filter hentes dokumentene til disse eierne, så taket ikke fylles av andre bygg.
+  const docs = placeSql
+    ? await all<{ remote_id: string; title: string; filename: string | null; owner_kind: string; owner_bmn: string }>(
+        env.DB,
+        `SELECT remote_id, title, filename, owner_kind, owner_bmn FROM bm_documents
+         WHERE org_id = ?1 AND owner_kind = 'building' AND owner_bmn IN (SELECT value FROM json_each(?2)) AND imported_document_id IS NULL AND error IS NULL
+         UNION ALL
+         SELECT remote_id, title, filename, owner_kind, owner_bmn FROM bm_documents
+         WHERE org_id = ?1 AND owner_kind = 'unit' AND owner_bmn IN (SELECT value FROM json_each(?3)) AND imported_document_id IS NULL AND error IS NULL
+         ORDER BY title LIMIT 2000`,
+        orgId,
+        JSON.stringify([...byBmn.keys()]),
+        JSON.stringify([...unitBuilding.keys()]),
+      )
+    : await all<{ remote_id: string; title: string; filename: string | null; owner_kind: string; owner_bmn: string }>(
+        env.DB,
+        `SELECT remote_id, title, filename, owner_kind, owner_bmn FROM bm_documents
+         WHERE org_id = ? AND imported_document_id IS NULL AND error IS NULL
+         ORDER BY title LIMIT 2000`,
+        orgId,
+      );
   const out: DocumentBrief[] = [];
   for (const doc of docs) {
     const building = doc.owner_kind === "unit" ? unitBuilding.get(doc.owner_bmn) : byBmn.get(doc.owner_bmn);
@@ -478,6 +501,7 @@ export async function deleteDocument(env: Env, orgId: string, id: string) {
     env.DB.prepare(`DELETE FROM document_tag_links WHERE document_id = ?`).bind(id),
     env.DB.prepare(`DELETE FROM ifc_elements WHERE document_id = ?`).bind(id),
     env.DB.prepare(`DELETE FROM ifc_models WHERE document_id = ?`).bind(id),
+    ...queueIfcViewPurge(env, orgId, id),
     env.DB.prepare(`DELETE FROM documents WHERE id = ? AND org_id = ?`).bind(id, orgId),
   ]);
   await env.FILES.delete(d.r2_key);

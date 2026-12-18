@@ -1,4 +1,5 @@
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
+import { SUPPLIER_PORTAL } from "../../shared/features";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { requireAdmin, requireUser } from "../lib/auth";
@@ -37,7 +38,13 @@ const role = z.enum(["admin", "member"]);
 
 // ─── Leverandørsiden: /api/supplier ──────────────────────────────────────────
 
+const portalOpen: MiddlewareHandler<AppEnv> = async (_c, next) => {
+  if (!SUPPLIER_PORTAL) throw new ApiError(404, "Leverandørportalen er ikke åpen ennå");
+  await next();
+};
+
 export const supplier = new Hono<AppEnv>();
+supplier.use("*", portalOpen);
 supplier.use("*", requireUser);
 
 supplier.get("/", async (c) => c.json(await supplierHome(c.env, c.get("user"))));
@@ -175,6 +182,7 @@ supplier.on(["GET", "HEAD"], "/:sid/areas/:orgId/documents/:id/file", async (c) 
 // ─── Området: /api/orgs/:orgId/supplier-access ───────────────────────────────
 
 export const supplierAccess = new Hono<AppEnv>();
+supplierAccess.use("*", portalOpen);
 
 supplierAccess.get("/", async (c) => {
   requireAdmin(c);

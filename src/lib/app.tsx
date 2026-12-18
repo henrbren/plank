@@ -79,11 +79,11 @@ export function useFocus() {
 }
 
 /** Sider kaller denne for å sette fokus */
-export function useSetFocus(type: FocusContext["type"], id?: string, label?: string) {
+export function useSetFocus(type: FocusContext["type"], id?: string, label?: string, bim?: FocusContext["bim"]) {
   const { setFocus } = useFocus();
   useEffect(() => {
-    setFocus({ type, id, label });
-  }, [type, id, label, setFocus]);
+    setFocus({ type, id, label, bim });
+  }, [type, id, label, bim, setFocus]);
 }
 
 // ─── Agentpanel ──────────────────────────────────────────────────────────────

@@ -162,6 +162,11 @@ function municipalDomain(name: string): string | null {
 export function municipalEmailDomain(email: string, company: Pick<BrregCompany, "name" | "orgFormKode" | "website">): string | null {
   const at = email.trim().toLowerCase().split("@")[1];
   if (!at) return null;
-  const candidates = [websiteDomain(company.website), company.orgFormKode === "KOMM" ? municipalDomain(company.name) : null].filter((d): d is string => Boolean(d));
-  return candidates.find((d) => at === d || at.endsWith(`.${d}`)) ?? null;
+  return municipalEmailDomains(company).find((d) => at === d || at.endsWith(`.${d}`)) ?? null;
+}
+
+/** Domenene som gir tilgang til kommunen uten godkjenning. Vises i skjemaene som «bruk navn@…». */
+export function municipalEmailDomains(company: Pick<BrregCompany, "name" | "orgFormKode" | "website">): string[] {
+  const list = [websiteDomain(company.website), company.orgFormKode === "KOMM" ? municipalDomain(company.name) : null].filter((d): d is string => Boolean(d));
+  return [...new Set(list)];
 }

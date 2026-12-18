@@ -1,3 +1,4 @@
+import { modelTarget } from "../../shared/ifc";
 import { marked } from "marked";
 import type { Env, SessionUser } from "../env";
 import type { ClaudeTool, ServerTool } from "../lib/anthropic";
@@ -127,6 +128,8 @@ const ENTITY_NAME: Record<EntityLink["type"], string> = { property: "name", buil
 const APP_SCREENS = new Set(["oversikt", "tasks", "documents", "components", "kart", "artifacts", "agents", "hjelp", "settings", "tilganger", "abonnement", "boligmappa", "laft", "utleie", "pult", "drift"]);
 
 const json = (v: unknown) => JSON.stringify(v, null, 0);
+/** Hele treet til en stor kunde er flere hundre kB per kall. */
+const PORTFOLIO_LIMIT = 100;
 
 function inDays(days: number): string {
   const d = new Date();
@@ -445,12 +448,23 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "get_portfolio",
       description:
-        "Henter hele porteføljen som tre: eiendommer → bygg → seksjoner/enheter og etasjer (med antall rom). Bruk for å finne ID-er til bygg, seksjoner, etasjer og rom.",
-      input_schema: { type: "object", properties: { include_rooms: { type: "boolean", description: "Ta med alle rom (kan bli langt)" } } },
+        `Henter porteføljen som tre: eiendommer → bygg → seksjoner/enheter og etasjer (med antall rom). Bruk for å finne ID-er til bygg, seksjoner, etasjer og rom. Store porteføljer kuttes ved ${PORTFOLIO_LIMIT} eiendommer; bruk query for å finne en bestemt eiendom eller et bygg, og get_location for detaljer.`,
+      input_schema: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Søk i navn og sted på eiendommer og bygg, f.eks. «Brandengen» eller «Drammen»" },
+          include_rooms: { type: "boolean", description: "Ta med alle rom (kan bli langt)" },
+        },
+      },
     },
     run: async (ctx, i) => {
       const tree = await getTree(ctx.env, ctx.orgId);
-      const filtered = ctx.scope.property_id ? tree.filter((p) => p.id === ctx.scope.property_id) : tree;
+      const scoped = ctx.scope.property_id ? tree.filter((p) => p.id === ctx.scope.property_id) : tree;
+      const needle = String(i.query ?? "").trim().toLocaleLowerCase("nb");
+      const matches = needle
+        ? scoped.filter((p) => [p.name, p.city ?? "", ...p.buildings.map((b) => b.name)].some((s) => s.toLocaleLowerCase("nb").includes(needle)))
+        : scoped;
+      const filtered = matches.slice(0, PORTFOLIO_LIMIT);
       const compact = filtered.map((p) => ({
         property: { id: p.id, name: p.name, city: p.city },
         buildings: p.buildings
@@ -462,7 +476,16 @@ const TOOLS: ToolDef[] = [
             ...(b.parts.length ? { parts: b.parts } : {}),
           })),
       }));
-      return { content: json(compact), summary: `${filtered.length} eiendommer` };
+      if (matches.length <= PORTFOLIO_LIMIT) return { content: json(compact), summary: `${filtered.length} eiendommer` };
+      return {
+        content: json({
+          total: matches.length,
+          shown: filtered.length,
+          note: `Viser de første ${filtered.length} av ${matches.length} eiendommer. Bruk query for å finne resten.`,
+          portfolio: compact,
+        }),
+        summary: `${filtered.length} av ${matches.length} eiendommer`,
+      };
     },
   },
   {
@@ -606,12 +629,23 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "open_in_app",
       description:
-        "Tar brukeren til en side i Plank, f.eks. bygget dere snakker om, en seksjon, en oppgave eller Dokumenter. target er en plank://-lenke: plank://building/ID (også property, part, floor, room, document, task, component, artifact) eller plank://nav/NAVN for faste skjermer (oversikt, tasks, documents, components, kart, artifacts, agents, hjelp, settings, tilganger, boligmappa, laft, utleie, drift). Bruk når brukeren ber om å se, åpne eller gå til noe, eller vil se det du nettopp laget. Ikke flytt brukeren uoppfordret.",
+        "Tar brukeren til en side i Plank, f.eks. bygget dere snakker om, en seksjon, en oppgave eller Dokumenter. target er en plank://-lenke: plank://building/ID (også property, part, floor, room, document, task, component, artifact) eller plank://model/DOKUMENTID med valgfri /EXPRESS_ID for 3D, eller plank://nav/NAVN for faste skjermer (oversikt, tasks, documents, components, kart, artifacts, agents, hjelp, settings, tilganger, boligmappa, laft, utleie, drift). Bruk når brukeren ber om å se, åpne eller gå til noe, eller vil se det du nettopp laget. Ikke flytt brukeren uoppfordret.",
       input_schema: { type: "object", properties: { target: str }, required: ["target"] },
     },
     run: async (ctx, i) => {
       if (!ctx.user) return { content: "Ingen bruker ser på skjermen i denne kjøringen. Lenk i stedet.", summary: "Ingen å vise", isError: true };
       const target = String(i.target ?? "").trim();
+      const model = modelTarget(target);
+      if (model) {
+        const doc = await first<{ title: string; building_id: string | null; property_id: string | null }>(
+          ctx.env.DB, "SELECT title, building_id, property_id FROM documents WHERE id = ? AND org_id = ? AND kind = 'ifc'", model.document, ctx.orgId,
+        );
+        if (!doc || !sees(doc) || (model.element && !await first(ctx.env.DB,
+          "SELECT 1 FROM ifc_elements WHERE org_id = ? AND document_id = ? AND express_id = ?", ctx.orgId, model.document, Number(model.element)))) {
+          return { content: "Fant ikke modellen eller elementet.", summary: "Fant ikke", isError: true };
+        }
+        return { content: json({ ok: true }), summary: `Åpnet ${doc.title} i 3D`, navigate: target };
+      }
       const screen = /^plank:\/\/(?:nav|page|side)\/([a-z-]+)$/i.exec(target)?.[1]?.toLowerCase();
       if (screen) {
         if (!APP_SCREENS.has(screen)) return { content: `Ukjent skjerm «${screen}». Bruk en av: ${[...APP_SCREENS].join(", ")}.`, summary: "Ukjent skjerm", isError: true };
@@ -1132,7 +1166,7 @@ const TOOLS: ToolDef[] = [
       const out = rows.map((r) => ({ ...r, stats: parseJson(r.stats, null), indexed: Boolean(r.indexed_at) }));
       return {
         content: out.length
-          ? json(out) + (out.some((o) => !o.indexed) ? "\n\nMerk: Modeller som ikke er indeksert må åpnes i BIM-vieweren i Plank én gang for å bli indeksert." : "")
+          ? json(out) + (out.some((o) => !o.indexed) ? "\n\nMerk: Bruk «Koble til Plank» i 3D-viseren for å indeksere en ny modell." : "")
           : "Ingen IFC-modeller funnet.",
         summary: `${out.length} modeller`,
       };
@@ -1147,12 +1181,14 @@ const TOOLS: ToolDef[] = [
         "Søker blant elementer i indekserte IFC-modeller. Filtrer på IFC-type (f.eks. IFCDOOR, IFCSPACE, IFCFLOWTERMINAL – * som jokertegn), etasjenavn og fritekst i navn/egenskaper. Returnerer GUID, type, navn, etasje og utvalgte egenskaper.",
       input_schema: {
         type: "object",
-        properties: { building_id: str, ifc_type: str, storey: str, query: str, guid: str, limit: { ...int, description: "Maks 500" } },
+        properties: { building_id: str, document_id: str, express_id: int, ifc_type: str, storey: str, query: str, guid: str, limit: { ...int, description: "Maks 500" } },
       },
     },
     run: async (ctx, i) => {
       const rows = await queryIfcElements(ctx.env, ctx.orgId, {
         building_id: i.building_id ?? ctx.scope.building_id,
+        document_id: i.document_id,
+        express_id: i.express_id,
         ifc_type: i.ifc_type ? String(i.ifc_type).toUpperCase() : null,
         storey: i.storey,
         q: i.query,

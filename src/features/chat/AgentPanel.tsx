@@ -75,6 +75,14 @@ function agentFace(agent: Agent, lease: boolean): { name: string; description: s
 
 function suggestionsFor(focus: FocusContext, agent: Agent | undefined, lease: boolean): string[] {
   const label = focus.label ? `«${focus.label}»` : "";
+  if (focus.bim) {
+    if (agent?.template === "sidebygger") return ["Lag en interaktiv romoversikt med lenker til 3D-modellen", "Lag en vedlikeholdsplan for dette bygget"];
+    return [
+      focus.bim.elementId ? `Hva vet vi om ${label} i modellen?` : "Hvilke rom har åpne oppgaver? Vis dem i 3D.",
+      "Hvilken service bør vi prioritere her?",
+      "Finn relevante dokumenter og sider i Plank",
+    ];
+  }
   if (lease && (focus.type === "org" || focus.type == null)) {
     return ["Hva tar jeg først i dag?", "Forklar den øverste saken i utleie", "Hvilke leieforhold løper ut det neste året?"];
   }

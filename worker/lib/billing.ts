@@ -4,7 +4,7 @@ import { first } from "./db";
 import { badRequest } from "./http";
 import { lookupBrreg } from "./brreg";
 import { osloMonthStart } from "./util";
-import { PLAN_IDS, PLANS, planOf, type BillingInterval, type BillingStatus, type Plan, type PlanId } from "../../shared/types";
+import { PLAN_IDS, PLANS, planOf, SELF_SERVE_PLAN_IDS, type BillingInterval, type BillingStatus, type Plan, type PlanId } from "../../shared/types";
 
 export function isPlatformAdmin(env: Env, email: string): boolean {
   const list = (env.ADMIN_EMAILS ?? "")
@@ -27,6 +27,8 @@ export function stripePriceFor(env: Env, plan: PlanId, interval: BillingInterval
       return (year ? env.STRIPE_PRICE_ID_YEARLY : env.STRIPE_PRICE_ID) || null;
     case "pro":
       return (year ? env.STRIPE_PRICE_ID_PRO_YEARLY : env.STRIPE_PRICE_ID_PRO) || null;
+    case "kommune":
+      return null;
   }
 }
 
@@ -191,7 +193,7 @@ export async function assertCanAddBuilding(env: Env, orgId: string): Promise<voi
   const count = await buildingCount(env, orgId);
   if (count < limit) return;
   if (limit > plan.buildings) throw badRequest(`Kvoten er ${limit} bygg, og de er i bruk.`);
-  const next = PLAN_IDS.map((id) => PLANS[id]).find((candidate) => rank(candidate) > rank(plan));
+  const next = SELF_SERVE_PLAN_IDS.map((id) => PLANS[id]).find((candidate) => rank(candidate) > rank(plan));
   const more = next ? `${next.name} dekker ${next.buildings} bygg.` : "Ta kontakt for flere bygg.";
   if (!seesProPlan() && !hasPaidAccess(org?.billing_status)) {
     throw badRequest(`Uten abonnement er det plass til ${limit} bygg, og de er i bruk. Start abonnementet under Abonnement for å legge til flere. ${more}`);

@@ -132,14 +132,15 @@ async function focusDetail(env: Env, orgId: string, ctx: FocusContext | null | u
       if (c?.building_id && sees(c)) return `Komponenten står i plank://building/${c.building_id}${c.room_id ? `, rom plank://room/${c.room_id}` : ""}.`;
     }
     if (ctx.type === "document") {
-      const d = await first<{ building_id: string | null; property_id: string | null; component_id: string | null; status: string }>(
+      const d = await first<{ building_id: string | null; property_id: string | null; component_id: string | null; status: string; kind: string }>(
         env.DB,
-        `SELECT building_id, property_id, component_id, status FROM documents WHERE id = ? AND org_id = ?`,
+        `SELECT building_id, property_id, component_id, status, kind FROM documents WHERE id = ? AND org_id = ?`,
         ctx.id,
         orgId,
       );
       if (d && sees(d)) {
         const place = `${d.building_id ? ` hører til plank://building/${d.building_id}` : ""}${d.component_id ? ` og komponent plank://component/${d.component_id}` : ""}`;
+        if (d.kind === "ifc") return `BIM-modellen${place}. Bruk ifc_overview og query_ifc_elements for å lese modellen. Hvis den ikke er indeksert, kan en redaktør velge «Koble til Plank» i viseren.`;
         const read =
           d.status === "processing"
             ? " Teksten er ikke ferdig indeksert. Kall read_document, så leses filen ferdig før du svarer. Ikke si at den fortsatt behandles før verktøyet har svart."

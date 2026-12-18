@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { AtSign, Building2, CalendarClock, Check, Eye, Globe2, MapPin, PencilLine, Search, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
 import type { Member, MemberAccessInput, Role, TreeProperty } from "@shared/types";
+import { SUPPLIER_PORTAL } from "@shared/features";
 import { useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
 import { daysUntil, formatDate } from "@/lib/format";
 import { Badge, Button, cn, EmptyState, Field, IconButton, Input, Loading, Modal, PageHeader, Tabs, Textarea, useConfirm, useToast, type Tone } from "@/components/ui";
@@ -86,7 +87,7 @@ export function AccessPage() {
       <PageHeader
         icon={<Users className="size-5" />}
         title="Brukere og tilganger"
-        subtitle="Gi kolleger og leverandører tilgang til hele porteføljen eller bare til eiendommene og byggene de jobber med."
+        subtitle={`Gi kolleger${SUPPLIER_PORTAL ? " og leverandører" : ""} tilgang til hele porteføljen eller bare til eiendommene og byggene de jobber med.`}
         actions={
           isAdmin &&
           tab === "brukere" && (
@@ -104,12 +105,12 @@ export function AccessPage() {
           tabs={[
             { value: "brukere", label: "Brukere" },
             { value: "domene", label: "Domene" },
-            { value: "leverandorer", label: "Leverandører" },
+            ...(SUPPLIER_PORTAL ? [{ value: "leverandorer" as const, label: "Leverandører" }] : []),
           ]}
         />
       )}
 
-      {tab === "leverandorer" ? (
+      {tab === "leverandorer" && SUPPLIER_PORTAL ? (
         <AreaSuppliersPanel />
       ) : tab === "domene" ? (
         <DomainPanel />

@@ -5,6 +5,7 @@ import { ApiError, badRequest, notFound } from "../lib/http";
 import { newId, normalizeEmail, now } from "../lib/util";
 import { queueOrgVectorPurge } from "../lib/vectors";
 import { BRANDS, type BrandId } from "../../shared/brand";
+import { isLaftCustomer } from "./laftCustomers";
 
 const ADMIN_ACTOR = { type: "system" as const, name: "Plattformadministrator" };
 
@@ -169,6 +170,10 @@ export async function updateOrgIdentity(env: Env, admin: SessionUser, orgId: str
 
 export async function setOrgSuspended(env: Env, admin: SessionUser, orgId: string, suspended: boolean, reason: string | null): Promise<void> {
   const org = await orgOrThrow(env, orgId);
+  const orgNr = suspended ? null : (await first<{ org_nr: string | null }>(env.DB, `SELECT org_nr FROM orgs WHERE id = ?`, orgId))?.org_nr;
+  if (await isLaftCustomer(env, orgNr)) {
+    throw badRequest("Kunden står på «Kunder fra før» under Utsendelser, og kontoen stenges igjen av seg selv. Fjern den fra lista der for å åpne kontoen.");
+  }
   const summary = suspended ? `Stengte kontoen${reason ? `: ${reason}` : ""}` : "Åpnet kontoen igjen";
   await env.DB.batch([
     env.DB.prepare(`UPDATE orgs SET suspended_at = ?, suspended_reason = ? WHERE id = ?`).bind(suspended ? now() : null, suspended ? reason : null, orgId),

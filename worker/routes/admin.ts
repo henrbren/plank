@@ -5,6 +5,7 @@ import { sha256 } from "../lib/util";
 import { endAllSessions, endSession, listAccessRequests, listShares, securitySnapshot, stopShare } from "../services/adminSecurity";
 import type { AppEnv } from "../env";
 import { setMembersFrom } from "../services/orgLinks";
+import { askPendingForWorkEmail } from "../services/accessRequests";
 import { ADMIN_SESSION_COOKIE, createImpersonationSession, IMPERSONATION_TTL_MS, SESSION_COOKIE, setSessionCookie } from "../lib/auth";
 import { isPlatformAdmin, setPlan } from "../lib/billing";
 import { all, first } from "../lib/db";
@@ -30,7 +31,8 @@ import { behaviorReport } from "../services/clicks";
 import { previewDigest } from "../services/digest";
 import { listDomains, verifyDomainByPlatform } from "../services/domains";
 import { outreach } from "./outreach";
-import { PLAN_IDS, PLANS, type OrgSummary, type PlanId } from "../../shared/types";
+import { setKommunepakke } from "../services/kommunepakke";
+import { PLANS, SELF_SERVE_PLAN_IDS, type OrgSummary, type PlanId, type SelfServePlanId } from "../../shared/types";
 import { BRANDS, type BrandId } from "../../shared/brand";
 
 export const admin = new Hono<AppEnv>();
@@ -180,6 +182,21 @@ admin.delete("/shares/:kind/:id", async (c) => {
 
 admin.get("/access-requests", async (c) => c.json({ requests: await listAccessRequests(c.env) }));
 
+/** Ber kommuneforespørsler med privat e-post om å logge inn med adressen i kommunen i stedet */
+admin.post("/access-requests/ask-work-email", async (c) => {
+  const { ids } = await body(c, z.object({ ids: z.array(z.string().max(40)).min(1).max(200) }));
+  const res = await askPendingForWorkEmail(c.env, ids);
+  if (res.sent) {
+    await adminLog(c.env, c.get("user"), {
+      action: "access.work_email_asked",
+      summary: `Ba ${res.sent} ${res.sent === 1 ? "kommuneforespørsel" : "kommuneforespørsler"} med privat e-post bruke e-post fra kommunen`,
+      targetType: ids.length === 1 ? "access_request" : null,
+      targetId: ids.length === 1 ? ids[0] : null,
+    });
+  }
+  return c.json(res);
+});
+
 // ─── Brukere ─────────────────────────────────────────────────────────────────
 
 admin.get("/users", async (c) => c.json({ users: await listUsers(c.env, c.req.query("q") ?? null) }));
@@ -252,7 +269,7 @@ admin.patch("/orgs/:orgId", async (c) => {
       org_nr: z.string().regex(/^\d{9}$/, "Organisasjonsnummeret må ha 9 siffer").nullable().optional(),
       building_limit: z.number().int().min(0).max(10000).optional(),
       billing_note: z.string().trim().max(500).nullable().optional(),
-      plan: z.enum(PLAN_IDS as [PlanId, ...PlanId[]]).optional(),
+      plan: z.enum(SELF_SERVE_PLAN_IDS as [SelfServePlanId, ...SelfServePlanId[]]).optional(),
     }),
   );
   const org = await first<{ name: string; stripe_subscription_id: string | null; building_limit: number; billing_note: string | null; plan: PlanId }>(
@@ -286,6 +303,13 @@ admin.patch("/orgs/:orgId", async (c) => {
   if (changes.length) {
     await adminLog(c.env, actor, { action: "org.billing", orgId, orgName: input.name ?? org.name, summary: `${input.name ?? org.name}: Endret ${changes.join(", ")}` });
   }
+  return c.json({ ok: true });
+});
+
+/** Kommunepakken: avtalt abonnement uten Stripe. Notatet er avtalen (pris, periode, kontaktperson). */
+admin.put("/orgs/:orgId/kommunepakke", async (c) => {
+  const input = await body(c, z.object({ on: z.boolean(), note: z.string().trim().max(500).nullable().optional() }));
+  await setKommunepakke(c.env, c.get("user"), c.req.param("orgId"), input.on, input.note || null);
   return c.json({ ok: true });
 });
 

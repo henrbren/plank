@@ -257,11 +257,14 @@ export const ROWS_PATH = "/documents?view=rows&limit=10000";
 export const TAGS_PATH = "/document-tags";
 export const AI_STATUS_PATH = "/documents/ai";
 
-/** Alle dokumentene brukeren ser, som lette rader. Oppdateres mens AI leser. */
+/**
+ * Alle dokumentene brukeren ser, som lette rader. Oppdateres mens AI leser, men sjelden: hos store kunder er lista
+ * flere megabyte. AI-statusen (useAiStatus) er liten og spørres oftere, og utforskeren henter lista når AI er ferdig.
+ */
 export function useDocumentRows() {
   return useOrgQuery<DocumentRow[]>(ROWS_PATH, {
     staleTime: 15_000,
-    refetchInterval: (q) => ((q.state.data as DocumentRow[] | undefined)?.some((r) => aiBusy(r.ai)) ? 3000 : false),
+    refetchInterval: (q) => ((q.state.data as DocumentRow[] | undefined)?.some((r) => aiBusy(r.ai)) ? 15_000 : false),
   });
 }
 

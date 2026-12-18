@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie } from "hono/cookie";
 import { z } from "zod";
+import { SUPPLIER_PORTAL } from "../../shared/features";
 import type { AppEnv, Env } from "../env";
 import { ADMIN_SESSION_COOKIE, clearSessionCookie, createSession, destroySession, emailAllowed, getSessionUser, requireUser, SESSION_COOKIE, sessionOrigin, setSessionCookie } from "../lib/auth";
 import { all, first } from "../lib/db";
@@ -15,12 +16,14 @@ import type { Me, OrgSummary, Role } from "../../shared/types";
 import { isPlatformAdmin } from "../lib/billing";
 import { createOrg } from "./orgs";
 import { brandOf, emailFrom, laftHost, publicOrigin } from "../lib/brand";
-import { brregRoles, lookupBrreg, municipalEmailDomain, nameMatches, type BrregCompany } from "../lib/brreg";
+import { brregRoles, lookupBrreg, municipalEmailDomain, municipalEmailDomains, nameMatches, type BrregCompany } from "../lib/brreg";
+import { isOpenMail } from "../../shared/email";
 import { grantedBuildingCount } from "../lib/boligmappaMs";
 import { boligmappaConfigured, connectBoligmappa, setBoligmappaNotify, startBoligmappaTransfer } from "../lib/boligmappa";
 import { grantAgents } from "../services/laft";
 import { syncLinkedMemberships } from "../services/orgLinks";
 import { createAccessRequest, notifyNewMunicipality, orgNrProof, pendingRequestFor } from "../services/accessRequests";
+import { isLaftCustomer, LAFT_CUSTOMER_REASON, laftCustomerMessage } from "../services/laftCustomers";
 import { adoptLegacyArea, isLegacyServer, joinByOrgNr } from "../services/legacy";
 import { adminLog } from "../services/admin";
 import { joinableFor, joinByDomain, joinMunicipality, municipalPlan, type MunicipalPlan } from "../services/domains";
@@ -179,7 +182,10 @@ auth.post("/laft/login", async (c) => {
 
 auth.post("/request", async (c) => {
   const input = await body(c, z.object({ email: z.string().trim().email("Ugyldig e-postadresse").max(200), redirect: z.string().max(300).optional() }));
-  const email = normalizeEmail(input.email);
+  return c.json(await sendLoginLink(c, normalizeEmail(input.email), input.redirect));
+});
+
+async function sendLoginLink(c: Context<AppEnv>, email: string, redirect: string | null | undefined): Promise<{ ok: true; devLink?: string }> {
   await throttle(c.env, `login-ip:${c.req.header("cf-connecting-ip") ?? "ukjent"}`, 20, 15 * 60 * 1000, "For mange forsøk. Vent noen minutter og prøv igjen.");
   const existing = await first<{ id: string }>(c.env.DB, `SELECT id FROM users WHERE email = ?`, email);
   if (!existing && !emailAllowed(c.env, email)) {
@@ -194,19 +200,19 @@ auth.post("/request", async (c) => {
   );
   if ((recent?.n ?? 0) >= 5) throw new ApiError(429, "For mange forsøk. Vent noen minutter og prøv igjen.");
 
-  const link = await createLoginLink(c.env, email, safeRedirect(input.redirect), LOGIN_TTL_MS, "login", null, publicOrigin(c));
+  const link = await createLoginLink(c.env, email, safeRedirect(redirect), LOGIN_TTL_MS, "login", null, publicOrigin(c));
 
   if (emailConfigured(c.env)) {
     const mail = magicLinkEmail(link, brandOf(c).name, brandOf(c).accent);
     await sendEmail(c.env, { to: email, from: emailFrom(c.env, brandOf(c)), ...mail });
-    return c.json({ ok: true });
+    return { ok: true };
   }
   if (c.env.DEV_MODE === "true") {
     console.log(`[plank] Innloggingslenke for ${email}: ${link}`);
-    return c.json({ ok: true, devLink: link });
+    return { ok: true, devLink: link };
   }
   throw new ApiError(503, "E-post er ikke konfigurert (RESEND_API_KEY mangler)");
-});
+}
 
 /** Sender en 48-timers demolenke. Nye brukere får en ferdig demoportefølje ved innlogging. */
 auth.post("/demo", async (c) => {
@@ -440,7 +446,13 @@ auth.post("/vipps", async (c) => {
 auth.post("/org-name", async (c) => {
   const { orgNr } = await body(c, z.object({ orgNr: z.string().trim().min(9).max(20) }));
   await throttle(c.env, `org-name:${c.req.header("cf-connecting-ip") ?? "ukjent"}`, 40, 15 * 60 * 1000, "For mange oppslag. Vent litt og prøv igjen.");
-  return c.json(await lookupBrreg(orgNr));
+  const company = await lookupBrreg(orgNr);
+  const laft = await isLaftCustomer(c.env, company.orgNr);
+  return c.json({
+    ...company,
+    emailDomains: company.municipal ? municipalEmailDomains(company) : [],
+    ...(laft ? { laftCustomer: laftCustomerMessage(company.name, company.municipal) } : {}),
+  });
 });
 
 /**
@@ -475,6 +487,12 @@ auth.post("/access-request", async (c) => {
   const email = user ? user.email : normalizeEmail(input.email);
   await throttle(c.env, `access-request:${email}`, 5, 24 * 60 * 60 * 1000, "Du har sendt mange forespørsler i dag. Vent til i morgen, eller ta kontakt med LAFT.");
   const company = await lookupBrreg(input.orgNr);
+  if (await isLaftCustomer(c.env, company.orgNr)) throw new ApiError(409, laftCustomerMessage(company.name, company.municipal));
+  // E-post på kommunens domene trenger ingen godkjenning: send innloggingslenke, så kommer de rett inn etter innlogging
+  if (!user && company.municipal && municipalEmailDomain(email, company)) {
+    const sent = await sendLoginLink(c, email, `/onboarding?org=${company.orgNr}`);
+    return c.json({ ok: true, kind: "login", email, orgName: company.name, orgNr: company.orgNr, devLink: sent.devLink });
+  }
   const { row, deliver } = await createAccessRequest(c.env, {
     company,
     brand: brandOf(c),
@@ -529,9 +547,19 @@ me.use("*", requireUser);
 me.get("/", async (c) => {
   const user = c.get("user");
   await syncLinkedMemberships(c.env, user).catch((err) => console.warn("Fikk ikke koblet medlemskap", user.id, err));
-  const rows = await all<{ id: string; name: string; role: Role; can_edit: number; scope: "all" | "limited"; expires_at: number | null; bm_notify: number; suspended_at: number | null }>(
+  const rows = await all<{
+    id: string;
+    name: string;
+    role: Role;
+    can_edit: number;
+    scope: "all" | "limited";
+    expires_at: number | null;
+    bm_notify: number;
+    suspended_at: number | null;
+    suspended_reason: string | null;
+  }>(
     c.env.DB,
-    `SELECT o.id, o.name, m.role, m.can_edit, m.scope, m.expires_at, m.bm_notify, o.suspended_at FROM memberships m JOIN orgs o ON o.id = m.org_id
+    `SELECT o.id, o.name, m.role, m.can_edit, m.scope, m.expires_at, m.bm_notify, o.suspended_at, o.suspended_reason FROM memberships m JOIN orgs o ON o.id = m.org_id
      WHERE m.user_id = ? AND (m.role != 'member' OR m.expires_at IS NULL OR m.expires_at > ?) ORDER BY o.name`,
     user.id,
     now(),
@@ -546,14 +574,16 @@ me.get("/", async (c) => {
       limited: member && r.scope === "limited",
       expires_on: member && r.expires_at ? osloDay(r.expires_at - 1) : null,
       bm_notify: r.bm_notify === 1,
-      ...(r.suspended_at ? { suspended: true } : {}),
+      ...(r.suspended_at ? { suspended: true, ...(r.suspended_reason === LAFT_CUSTOMER_REASON ? { laft_customer: true } : {}) } : {}),
     };
   });
-  const suppliers = await all<{ id: string; name: string }>(
-    c.env.DB,
-    `SELECT s.id, s.name FROM supplier_members m JOIN suppliers s ON s.id = m.supplier_id WHERE m.user_id = ? ORDER BY s.name`,
-    user.id,
-  );
+  const suppliers = SUPPLIER_PORTAL
+    ? await all<{ id: string; name: string }>(
+        c.env.DB,
+        `SELECT s.id, s.name FROM supplier_members m JOIN suppliers s ON s.id = m.supplier_id WHERE m.user_id = ? ORDER BY s.name`,
+        user.id,
+      )
+    : [];
   const domainJoin = await joinableFor(c.env, user).catch((err) => {
     console.warn("Fikk ikke sjekket e-postdomenet", user.id, err);
     return { joinable: [], needsVerifiedEmail: false };
@@ -631,10 +661,16 @@ me.post("/orgs", async (c) => {
     if (input.bmNotify === undefined) return;
     await setBoligmappaNotify(c.env, orgId, user.id, input.bmNotify);
   };
+  const refuseLaftCustomer = async (company: BrregCompany) => {
+    if (!isPlatformAdmin(c.env, user.email) && (await isLaftCustomer(c.env, company.orgNr))) {
+      throw new ApiError(409, laftCustomerMessage(company.name, company.municipal));
+    }
+  };
 
   if (laftHost(c)) {
     if (!input.orgNr) throw badRequest("Skriv organisasjonsnummeret");
     const company = await lookupBrreg(input.orgNr);
+    await refuseLaftCustomer(company);
     const access = await orgAccess(c.env, user, company);
     if (access.access === "kommune") {
       if (input.consent !== true) throw badRequest("Du må bekrefte at du har lov til å hente dokumentene");
@@ -700,6 +736,7 @@ me.post("/orgs", async (c) => {
 
   if (input.orgNr) {
     const company = await lookupBrreg(input.orgNr);
+    await refuseLaftCustomer(company);
     const proof = await orgNrProof(c.env, user, company);
     if (!proof) throw new ApiError(403, `Vi må vite at du representerer ${company.name} før vi henter byggene. Be om tilgang, så går vi gjennom det.`);
     const existing = await first<{ id: string }>(
@@ -741,8 +778,16 @@ me.post("/org-lookup", async (c) => {
   const { orgNr } = await body(c, z.object({ orgNr: z.string().trim().min(9).max(20) }));
   await throttle(c.env, `org-lookup:${c.get("user").id}`, 30, 15 * 60 * 1000, "For mange oppslag. Vent litt og prøv igjen.");
   const company = await lookupBrreg(orgNr);
+  if (!isPlatformAdmin(c.env, c.get("user").email) && (await isLaftCustomer(c.env, company.orgNr))) {
+    const message = laftCustomerMessage(company.name, company.municipal);
+    if (!laftHost(c)) throw new ApiError(409, message);
+    return c.json({ ...company, access: "laft", reason: message });
+  }
   if (!laftHost(c)) return c.json({ ...company, proven: Boolean(await orgNrProof(c.env, c.get("user"), company)) });
   const access = await orgAccess(c.env, c.get("user"), company);
+  if (access.access === "kommune") {
+    return c.json({ ...company, ...access, emailDomains: municipalEmailDomains(company), openMail: isOpenMail(c.get("user").email) });
+  }
   if (access.access !== "domain") return c.json({ ...company, ...access });
   const { plan, ...rest } = access;
   return c.json({
@@ -764,7 +809,17 @@ me.get("/signup", async (c) => {
   );
   const request = await pendingRequestFor(c.env, user);
   if (request && (!signup || signup.status !== "queued" || request.created_at > signup.created_at)) {
-    return c.json({ id: request.id, org_nr: request.org_nr, org_name: request.org_name, status: "queued", kind: request.kind === "kommune" ? "kommune" : "access", created_at: request.created_at });
+    const kommune = request.kind === "kommune";
+    const company = kommune && isOpenMail(request.email) ? await lookupBrreg(request.org_nr).catch(() => null) : null;
+    return c.json({
+      id: request.id,
+      org_nr: request.org_nr,
+      org_name: request.org_name,
+      status: "queued",
+      kind: kommune ? "kommune" : "access",
+      created_at: request.created_at,
+      ...(kommune ? { openMail: isOpenMail(request.email), emailDomains: company ? municipalEmailDomains(company) : [] } : {}),
+    });
   }
   return c.json(signup ? { ...signup, kind: "kommune" } : null);
 });

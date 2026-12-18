@@ -29,12 +29,14 @@ import {
 } from "../lib/stripe";
 import { logActivity } from "../lib/activity";
 import { logFunnel } from "../services/funnel";
+import { requestKommuneQuote } from "../services/kommunepakke";
 import { parseOrgModules } from "../../shared/modules";
 import {
   creditPack,
-  PLAN_IDS,
   PLANS,
   planOf,
+  SELF_SERVE_PLAN_IDS,
+  type SelfServePlanId,
   type Activation,
   type ActivityItem,
   type BillingInfo,
@@ -45,7 +47,6 @@ import {
   type OrgOverview,
   type SinceLast,
   type Role,
-  type PlanId,
   type Task,
   type UsageDay,
 } from "../../shared/types";
@@ -91,7 +92,7 @@ export async function createOrg(env: Env, name: string, ownerId: string | null) 
 
 export const orgs = new Hono<AppEnv>();
 
-const planSchema = z.enum(PLAN_IDS as [PlanId, ...PlanId[]]);
+const planSchema = z.enum(SELF_SERVE_PLAN_IDS as [SelfServePlanId, ...SelfServePlanId[]]);
 const intervalSchema = z.enum(["month", "year"]);
 
 orgs.get("/billing", async (c) => {
@@ -108,9 +109,10 @@ orgs.get("/billing", async (c) => {
     legacy_source: string | null;
     billing_interval: BillingInterval;
     invoiced: number;
+    quote_requested_at: number | null;
   }>(
     c.env.DB,
-    `SELECT billing_status, plan, building_limit, limit_by_admin, billing_note, stripe_customer_id, stripe_subscription_id, spend_limit_ore, legacy_source, billing_interval, invoiced FROM orgs WHERE id = ?`,
+    `SELECT billing_status, plan, building_limit, limit_by_admin, billing_note, stripe_customer_id, stripe_subscription_id, spend_limit_ore, legacy_source, billing_interval, invoiced, quote_requested_at FROM orgs WHERE id = ?`,
     orgId,
   );
   const [count, usage, free, publicSector] = await Promise.all([
@@ -135,6 +137,7 @@ orgs.get("/billing", async (c) => {
     interval: elevate ? "month" : (org?.billing_interval ?? "month"),
     invoiced: !elevate && org?.invoiced === 1,
     invoice_allowed: publicSector,
+    quote_requested_at: org?.quote_requested_at ?? null,
     note: org?.billing_note ?? null,
     spend_limit_ore: org?.spend_limit_ore ?? null,
     resets_at: osloNextMonthStart(),
@@ -193,6 +196,18 @@ orgs.post("/billing/checkout", async (c) => {
   });
   await logFunnel(c.env, orgId, "checkout_started", { userId: c.get("user").id, detail: `${input.plan ?? "standard"}${interval === "year" ? " årlig" : ""}` });
   return c.json({ url });
+});
+
+/** Kommunepakken har pris etter avtale. Alle medlemmer kan be om tilbud, så den som jobber med byggene slipper å finne en administrator først. */
+orgs.post("/billing/quote", async (c) => {
+  const input = await body(
+    c,
+    z.object({
+      phone: z.string().trim().max(40).nullable().optional(),
+      message: z.string().trim().max(1000).nullable().optional(),
+    }),
+  );
+  return c.json(await requestKommuneQuote(c.env, c.get("user"), c.get("orgId"), { phone: input.phone || null, message: input.message || null }));
 });
 
 /** Kommuner og andre offentlige virksomheter: abonnement med faktura, 30 dager */

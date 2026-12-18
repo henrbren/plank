@@ -74,6 +74,8 @@ export function BackgroundImport({ orgId }: { orgId: string }) {
       </Link>
     );
   }
+  // Når alt som er funnet er inne, er det listene som gjenstår. Da viser vi dem, ellers ser det ut som det står stille.
+  const scanning = step.listsTotal > 0 && step.remainingDocuments === 0 && step.stage !== "buildings" && step.stage !== "import";
   const label =
     step.phase === "properties"
       ? "Slår opp boenheter"
@@ -81,15 +83,23 @@ export function BackgroundImport({ orgId }: { orgId: string }) {
         ? "Slår opp bygg"
         : step.stage === "buildings" || step.stage === "import"
           ? "Legger inn bygg"
-          : "Henter dokumenter";
+          : scanning
+            ? "Ser etter dokumenter"
+            : "Henter dokumenter";
   const known = step.documentCount > 0 || step.importedDocuments > 0;
-  const figure = known
-    ? `${step.importedDocuments.toLocaleString("nb-NO")} av ${Math.max(step.documentCount, step.importedDocuments).toLocaleString("nb-NO")}`
-    : step.buildingCount > 0
-      ? step.buildingCount.toLocaleString("nb-NO")
-      : "";
+  const figure = scanning
+    ? `${step.listsChecked.toLocaleString("nb-NO")} av ${step.listsTotal.toLocaleString("nb-NO")}`
+    : known
+      ? `${step.importedDocuments.toLocaleString("nb-NO")} av ${Math.max(step.documentCount, step.importedDocuments).toLocaleString("nb-NO")}`
+      : step.buildingCount > 0
+        ? step.buildingCount.toLocaleString("nb-NO")
+        : "";
   return (
-    <Link to={`/velkommen/${orgId}`} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] text-nav-ink-2 hover:bg-nav-hover">
+    <Link
+      to={`/velkommen/${orgId}`}
+      title={scanning ? "Går gjennom dokumentlistene til byggene og boenhetene i Boligmappa" : undefined}
+      className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] text-nav-ink-2 hover:bg-nav-hover"
+    >
       <Spinner className="size-3.5 text-nav-ink" />
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {figure && <span className="shrink-0 text-nav-muted tabular-nums">{figure}</span>}
@@ -195,7 +205,11 @@ function workLine(status: TransferStatus): string {
   if (status.phase === "documents" || status.stage === "documents") {
     if (status.documentCount > 0 || status.importedDocuments > 0) {
       const left = status.remainingDocuments > 0 ? ` ${antall(status.remainingDocuments, "dokument gjenstår", "dokumenter gjenstår")}` : "";
-      return `Fant ${antall(status.documentCount, "dokument", "dokumenter")}. ${antall(status.importedDocuments, "dokument ligger i arkivet", "dokumenter ligger i arkivet")}.${left ? `${left}.` : ""}`;
+      const lists =
+        status.listsTotal > status.listsChecked
+          ? ` Har sett etter dokumenter på ${status.listsChecked.toLocaleString("nb-NO")} av ${status.listsTotal.toLocaleString("nb-NO")} bygg og boenheter.`
+          : "";
+      return `Fant ${antall(status.documentCount, "dokument", "dokumenter")}. ${antall(status.importedDocuments, "dokument ligger i arkivet", "dokumenter ligger i arkivet")}.${left ? `${left}.` : ""}${lists}`;
     }
     return status.importedBuildings > 0
       ? `${antall(status.importedBuildings, "bygg er inne", "bygg er inne")}. Henter dokumentlistene.`

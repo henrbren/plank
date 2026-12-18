@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { CalendarCheck, Ellipsis, Pencil, Plus, QrCode, Search, Sparkles, Trash2, Upload, Wrench } from "lucide-react";
+import { ModelLink } from "@/features/ifc/BuildingBim";
 import { QrModal } from "@/features/qr/QrModal";
 import type { Component, Document, Task, TreeProperty } from "@shared/types";
 import { useAgentPanel, useOrg, useOrgApi, useOrgQuery, useSetFocus } from "@/lib/app";
@@ -115,6 +116,7 @@ export function ComponentPage() {
         subtitle={[c.manufacturer, c.model, c.tfm].filter(Boolean).join(" · ") || c.category || "Komponent"}
         actions={
           <>
+            <ModelLink building={c.building_id} guid={c.ifc_guid} />
             {canEdit && c.service_interval_months && (
               <Button icon={<CalendarCheck className="size-4" />} onClick={registerService}>
                 Registrer service i dag

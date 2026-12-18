@@ -7,11 +7,11 @@ import { all, first, insert } from "../lib/db";
 import { badRequest, body, notFound } from "../lib/http";
 import { isAreaSpace, storeyLevels, unitKey } from "../lib/ifcPlaces";
 import { newId, now, parseJson } from "../lib/util";
+import { commitView, federation, readViewPart, writeViewPart } from "../services/ifcViews";
+import { IFC_INDEX_LIMIT, type ModelContext } from "../../shared/ifc";
 import type { IfcSummary } from "../../shared/types";
 
 export const ifc = new Hono<AppEnv>();
-
-const MAX_ELEMENTS = 30_000;
 
 const importSchema = z.object({
   document_id: z.string().min(1),
@@ -47,7 +47,7 @@ const importSchema = z.object({
         props: z.record(z.string(), z.unknown()).optional(),
       }),
     )
-    .max(MAX_ELEMENTS),
+    .max(IFC_INDEX_LIMIT),
   create_locations: z.boolean().default(true),
 });
 
@@ -327,6 +327,45 @@ async function placeLocations(env: Env, orgId: string, buildingId: string, store
   return out;
 }
 
+/** Ett oppslag ved åpning/bytte av bygg, uavhengig av antall etasjer og museklikk. */
+ifc.get("/context/:buildingId", async (c) => {
+  const orgId = c.get("orgId");
+  const building = c.req.param("buildingId");
+  const place = await locate(c.env, orgId, "building", building);
+  if (!place || !sees(place)) throw notFound("Bygget");
+  const db = c.env.DB;
+  const rows = <K extends keyof ModelContext>(table: string, fields: string, tail = "") =>
+    all<ModelContext[K][number]>(db, `SELECT ${fields} FROM ${table} WHERE org_id = ? AND building_id = ? ${tail}`, orgId, building);
+  const [floors, rooms, parts, components, tasks, documents, pages] = await Promise.all([
+    rows<"floors">("floors", "id, name, level, ifc_guid"),
+    rows<"rooms">("rooms", "id, floor_id, part_id, name, number, area, ifc_guid"),
+    rows<"parts">("building_parts", "id, floor_id, name, number, area, ifc_guid"),
+    rows<"components">("components", "id, floor_id, room_id, part_id, name, tfm, ifc_guid, next_service_at, condition", "ORDER BY next_service_at IS NULL, next_service_at, name"),
+    rows<"tasks">("tasks", "id, floor_id, room_id, part_id, component_id, title, due_date, priority, type", "AND status IN ('open','in_progress') ORDER BY due_date IS NULL, due_date, title"),
+    rows<"documents">("documents", "id, floor_id, room_id, part_id, component_id, title, kind", "AND kind != 'ifc' ORDER BY updated_at DESC"),
+    rows<"pages">("artifacts", "id, title, property_id, building_id, floor_id, room_id, part_id, current_version", "ORDER BY pinned DESC, updated_at DESC"),
+  ]);
+  return c.json({ floors, rooms, parts, components, tasks, documents, pages } satisfies ModelContext);
+});
+
+// Tilbake fra rom, etasjer og komponentkort til riktig modell i samme bygg.
+ifc.get("/locate", async (c) => {
+  const orgId = c.get("orgId");
+  const building = c.req.query("building_id");
+  const guid = c.req.query("guid");
+  const storey = c.req.query("storey");
+  if (!building || !(guid || storey)) throw badRequest("Velg bygg og element eller etasje");
+  if (!sees({ building_id: building })) throw notFound("Bygget");
+  const row = await first<{ document_id: string; express_id: number; storey: string | null }>(
+    c.env.DB,
+    `SELECT e.document_id, e.express_id, e.storey FROM ifc_elements e JOIN documents d ON d.id = e.document_id AND d.org_id = e.org_id
+     WHERE d.org_id = ? AND d.building_id = ? AND d.kind = 'ifc' AND ${guid ? "e.guid" : "e.storey"} = ?
+     ORDER BY d.created_at DESC, e.express_id LIMIT 1`,
+    orgId, building, guid || storey,
+  );
+  return c.json(row);
+});
+
 ifc.get("/models", async (c) => {
   const buildingId = c.req.query("building_id");
   const scope = scopeSql({ building: "d.building_id", property: "d.property_id" });
@@ -340,6 +379,21 @@ ifc.get("/models", async (c) => {
   );
   return c.json(rows.map((r) => ({ ...r, stats: parseJson(r.stats, null) })));
 });
+
+ifc.get("/federation", async (c) =>
+  c.json(await federation(c.env, c.get("orgId"), { property_id: c.req.query("property_id") || undefined, building_id: c.req.query("building_id") || undefined })),
+);
+
+ifc.get("/views/:documentId/:part", (c) => readViewPart(c.env, c.get("orgId"), c.req.param("documentId"), c.req.param("part")));
+
+ifc.put("/views/:documentId/:part", async (c) => {
+  await writeViewPart(c.env, c.get("orgId"), c.req.param("documentId"), c.req.param("part"), c.req.query("upload"), c.req.raw);
+  return c.json({ ok: true });
+});
+
+const commitSchema = z.object({ version: z.number().int(), upload: z.string(), parts: z.number().int() });
+
+ifc.post("/views/:documentId", async (c) => c.json(await commitView(c.env, c.get("orgId"), c.req.param("documentId"), await body(c, commitSchema))));
 
 ifc.get("/summary/:documentId", async (c) => {
   const place = await locate(c.env, c.get("orgId"), "document", c.req.param("documentId"));
@@ -362,22 +416,23 @@ ifc.get("/elements", async (c) => {
 export async function queryIfcElements(
   env: Env,
   orgId: string,
-  f: { building_id?: string | null; document_id?: string | null; ifc_type?: string | null; storey?: string | null; q?: string | null; guid?: string | null; limit?: number },
+  f: { building_id?: string | null; document_id?: string | null; express_id?: number; ifc_type?: string | null; storey?: string | null; q?: string | null; guid?: string | null; limit?: number },
 ) {
-  const where = ["org_id = ?"];
+  const where = ["d.org_id = ?", "d.kind = 'ifc'"];
   const params: unknown[] = [orgId];
-  if (f.building_id) where.push("building_id = ?"), params.push(f.building_id);
-  if (f.document_id) where.push("document_id = ?"), params.push(f.document_id);
+  if (f.building_id) where.push("d.building_id = ?"), params.push(f.building_id);
+  if (f.document_id) where.push("e.document_id = ?"), params.push(f.document_id);
+  if (f.express_id != null) where.push("e.express_id = ?"), params.push(f.express_id);
   if (f.ifc_type) where.push("ifc_type LIKE ?"), params.push(f.ifc_type.replace(/\*/g, "%"));
   if (f.storey) where.push("storey LIKE ?"), params.push(`%${f.storey}%`);
   if (f.guid) where.push("guid = ?"), params.push(f.guid);
-  if (f.q) where.push("(name LIKE ? OR props LIKE ?)"), params.push(`%${f.q}%`, `%${f.q}%`);
-  const scope = scopeSql({ building: "building_id" });
+  if (f.q) where.push("(e.name LIKE ? OR props LIKE ?)"), params.push(`%${f.q}%`, `%${f.q}%`);
+  const scope = scopeSql({ building: "d.building_id", property: "d.property_id" });
   where.push(scope.sql), params.push(...scope.params);
   const limit = Math.min(Math.max(Number.isFinite(f.limit) ? Number(f.limit) : 200, 1), 1000);
   const rows = await all<{ document_id: string; express_id: number; guid: string | null; ifc_type: string; name: string | null; storey: string | null; props: string | null }>(
     env.DB,
-    `SELECT document_id, express_id, guid, ifc_type, name, storey, props FROM ifc_elements WHERE ${where.join(" AND ")} ORDER BY storey, ifc_type, name LIMIT ${limit}`,
+    `SELECT e.document_id, express_id, guid, ifc_type, e.name, storey, props FROM ifc_elements e JOIN documents d ON d.id = e.document_id AND d.org_id = e.org_id WHERE ${where.join(" AND ")} ORDER BY storey, ifc_type, name LIMIT ${limit}`,
     ...params,
   );
   return rows.map((r) => ({ ...r, props: parseJson<Record<string, unknown> | null>(r.props, null) }));

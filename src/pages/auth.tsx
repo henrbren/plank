@@ -10,9 +10,11 @@ import { useMe } from "@/lib/app";
 import { useBrand, useBrandState } from "@/lib/brand";
 import { startVippsLogin } from "@/lib/vipps";
 import { BRANDS, brandFromHost } from "@shared/brand";
+import { SUPPLIER_PORTAL } from "@shared/features";
 import { accessConsentText } from "@shared/access";
+import { isOpenMail } from "@shared/email";
 import { LaftLoginForm } from "@/features/laft/LaftLogin";
-import { AccessRequestForm, AccessRequestSent, ORGNR_KEY, type AccessRequestResult } from "@/features/onboarding/AccessRequest";
+import { AccessRequestForm, AccessRequestSent, LaftCustomerNote, ORGNR_KEY, type AccessRequestResult } from "@/features/onboarding/AccessRequest";
 
 import { StartWizard, WizardShell } from "@/features/onboarding/Wizard";
 import { JoinOrgs } from "@/features/access/JoinOrgs";
@@ -201,15 +203,34 @@ export function LoginPage() {
   const qc = useQueryClient();
   const [email, setEmail] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
-  const supplierMode = params.get("next")?.startsWith("/leverandor") ?? false;
-  const [intent, setIntent] = useState<Intent | null>(() => (laftHost ? readIntent() : null));
-  const [mode, setMode] = useState<"choose" | "home" | "email" | "laft" | "request">(laftHost && !supplierMode ? (readIntent() ? "home" : "choose") : "email");
+  const supplierMode = SUPPLIER_PORTAL && (params.get("next")?.startsWith("/leverandor") ?? false);
+  // Lenken i «bruk e-posten i kommunen» går rett til e-postinnloggingen for kommuner
+  const linkKommune = laftHost && !supplierMode && params.get("intent") === "kommune";
+  const [intent, setIntent] = useState<Intent | null>(() => (linkKommune ? "kommune" : laftHost ? readIntent() : null));
+  const [mode, setMode] = useState<"choose" | "home" | "email" | "laft" | "request">(
+    linkKommune ? "email" : laftHost && !supplierMode ? (readIntent() ? "home" : "choose") : "email",
+  );
+  const [privateOk, setPrivateOk] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [devLink, setDevLink] = useState<string | null>(null);
   const [laftConfirm, setLaftConfirm] = useState<{ email: string; devLink?: string } | null>(null);
   const [requested, setRequested] = useState<AccessRequestResult | null>(null);
   const me = useMe();
   const next = params.get("next");
+
+  useEffect(() => {
+    if (!linkKommune) return;
+    try {
+      sessionStorage.setItem(INTENT_KEY, "kommune");
+    } catch {
+      /* ignorer */
+    }
+    choose("naeringsmappa");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const kommuneEmail = laftHost && intent === "kommune";
+  const privateWarning = kommuneEmail && isOpenMail(email);
 
   if (me.data) return <Navigate to={next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/"} replace />;
 
@@ -227,6 +248,10 @@ export function LoginPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (privateWarning && !privateOk) {
+      setPrivateOk(true);
+      return;
+    }
     setState("sending");
     try {
       const res = await api<{ ok: boolean; devLink?: string }>("/auth/request", { body: { email, redirect: params.get("next") ?? undefined } });
@@ -336,8 +361,8 @@ export function LoginPage() {
         <div>
           <h1 className="text-[24px] font-semibold tracking-tight">Kommune</h1>
           <p className="mt-2 mb-7 text-[14px] leading-relaxed text-ink-2">
-            Logg inn med e-postadressen din i kommunen. Er den på kommunens eget domene, kommer du rett inn – i kommunen som allerede er satt opp, eller som den
-            første. Ellers godkjenner vi forespørselen først.
+            Logg inn med e-postadressen din i kommunen (navn@kommunen.kommune.no), ikke privat e-post. Da kommer du rett inn – i kommunen som allerede er satt
+            opp, eller som den første. Med privat e-post må vi godkjenne deg manuelt først, og det tar tid.
           </p>
           <Button type="button" variant="primary" size="lg" className="w-full" onClick={() => setMode("email")}>
             Logg inn med jobb-e-post
@@ -408,13 +433,25 @@ export function LoginPage() {
               required
               autoFocus
               autoComplete="email"
-              placeholder={laftHost && intent === "kommune" ? "navn@kommune.no" : "navn@firma.no"}
+              placeholder={kommuneEmail ? "navn@kommunen.kommune.no" : "navn@firma.no"}
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setPrivateOk(false);
+              }}
             />
           </Field>
-          <Button type="submit" variant="primary" size="lg" className="mt-4 w-full" loading={state === "sending"}>
-            Send innloggingslenke
+          {privateWarning && privateOk && (
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-warn bg-warn-soft px-3.5 py-3 text-[13.5px] leading-relaxed">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" />
+              <p>
+                <b>{email.split("@")[1]}</b> er en privat adresse. Med den må vi sjekke manuelt at du jobber i kommunen før du får tilgang, og det tar tid. Bruk
+                heller e-postadressen din i kommunen, så kommer du rett inn.
+              </p>
+            </div>
+          )}
+          <Button type="submit" variant={privateWarning && privateOk ? "secondary" : "primary"} size="lg" className="mt-4 w-full" loading={state === "sending"}>
+            {privateWarning && privateOk ? "Send lenke til privat adresse likevel" : "Send innloggingslenke"}
             <ArrowRight className="size-4" />
           </Button>
           <p className="mt-3 text-[12px] leading-relaxed text-muted">
@@ -450,10 +487,12 @@ export function LoginPage() {
             </Button>
           ) : brand.id !== "leie" ? (
             <div className="mt-8 flex flex-col items-center gap-2.5">
-              <Link to="/login?next=/leverandor" className="flex items-center gap-1.5 text-[13.5px] text-muted hover:text-ink">
-                <Truck className="size-3.5" />
-                Er du leverandør? Legg inn dokumentasjon her
-              </Link>
+              {SUPPLIER_PORTAL && (
+                <Link to="/login?next=/leverandor" className="flex items-center gap-1.5 text-[13.5px] text-muted hover:text-ink">
+                  <Truck className="size-3.5" />
+                  Er du leverandør? Legg inn dokumentasjon her
+                </Link>
+              )}
               <Link to="/demo" className="flex items-center gap-1.5 text-[13.5px] text-muted hover:text-ink">
                 Send demo til noen
                 <ArrowRight className="size-3.5" />
@@ -651,7 +690,7 @@ interface OrgLookup {
   name: string;
   orgForm: string | null;
   municipal: boolean;
-  access: "kommune" | "domain" | "vipps" | "none" | "role" | "granted";
+  access: "kommune" | "domain" | "vipps" | "none" | "role" | "granted" | "laft";
   domain?: string;
   /** Med e-post på kommunens domene: hva som skjer når kommunen finnes fra før */
   join?: "new" | "member" | "pending" | "blocked" | "request" | "join";
@@ -661,6 +700,43 @@ interface OrgLookup {
   role?: string;
   granted?: number;
   vippsName?: string | null;
+  /** Kommune uten e-post på domenet: domenene som gir tilgang, og om innloggingen er en privat adresse */
+  emailDomains?: string[];
+  openMail?: boolean;
+}
+
+/** Logger ut og åpner e-postinnloggingen for kommuner, så man kan bruke adressen i kommunen i stedet */
+async function switchToWorkEmail() {
+  await api("/auth/logout", { method: "POST" }).catch(() => null);
+  window.location.assign("/login?intent=kommune");
+}
+
+function WorkEmailNudge({ email, domains, className = "" }: { email: string; domains: string[]; className?: string }) {
+  const [busy, setBusy] = useState(false);
+  const example = domains[0] ? `navn@${domains[0]}` : "adressen din i kommunen";
+  return (
+    <div className={`rounded-xl border border-warn bg-warn-soft px-3.5 py-3 text-[13.5px] leading-relaxed ${className}`}>
+      <p className="flex items-start gap-2">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" />
+        <span>
+          Du er logget inn med <b>{email}</b>, som er en privat adresse. Da må vi sjekke manuelt at du jobber i kommunen. Logg inn med <b>{example}</b> i
+          stedet, så kommer du rett inn.
+        </span>
+      </p>
+      <Button
+        type="button"
+        variant="primary"
+        className="mt-3 w-full"
+        loading={busy}
+        onClick={() => {
+          setBusy(true);
+          void switchToWorkEmail();
+        }}
+      >
+        Logg inn med e-post fra kommunen
+      </Button>
+    </div>
+  );
 }
 
 function domainJoinText(c: OrgLookup): ReactNode {
@@ -698,6 +774,8 @@ interface SignupRow {
   status: string;
   kind: "kommune" | "access";
   created_at: number;
+  openMail?: boolean;
+  emailDomains?: string[];
 }
 
 export function OnboardingPage() {
@@ -723,6 +801,19 @@ function PlankOnboarding() {
 }
 
 function AccessNote({ company }: { company: OrgLookup }) {
+  if (company.access === "laft") {
+    return (
+      <div className="mt-3 space-y-2">
+        <div className="rounded-xl border border-line bg-panel-2 px-3.5 py-3 text-[13.5px]">
+          <div className="font-medium">{company.name}</div>
+          <div className="text-muted">
+            {company.orgForm || "Organisasjon"} · {formatOrgNr(company.orgNr)}
+          </div>
+        </div>
+        <LaftCustomerNote message={company.reason ?? ""} municipal={company.municipal} />
+      </div>
+    );
+  }
   const tone =
     company.access === "role" || company.access === "domain"
       ? "border-line bg-panel-2"
@@ -764,10 +855,16 @@ function AccessNote({ company }: { company: OrgLookup }) {
             <span>{domainJoinText(company)}</span>
           </p>
         ))}
-      {company.access === "kommune" && (
+      {company.access === "kommune" && !company.openMail && (
         <p className="mt-2 text-[13px] leading-relaxed">
-          Dette er en kommune, men e-postadressen din er ikke på kommunens domene. Logg inn med jobb-e-posten for å komme rett inn, eller send forespørselen til
-          godkjenning.
+          Dette er en kommune, men e-postadressen din er ikke på kommunens domene
+          {company.emailDomains?.length ? (
+            <>
+              {" "}
+              (<b>{company.emailDomains.join(", ")}</b>)
+            </>
+          ) : null}
+          . Logg inn med jobb-e-posten for å komme rett inn, eller send forespørselen til godkjenning.
         </p>
       )}
       {company.access === "vipps" && (
@@ -794,7 +891,10 @@ function LaftOnboarding() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const kommune = readIntent() === "kommune";
+  const [params] = useSearchParams();
   const [orgNr, setOrgNr] = useState(() => {
+    const fromLink = params.get("org")?.replace(/\D/g, "");
+    if (fromLink?.length === 9) return fromLink;
     try {
       return sessionStorage.getItem(ORGNR_KEY) ?? "";
     } catch {
@@ -930,12 +1030,13 @@ function LaftOnboarding() {
           </div>
         </Field>
         {company && <AccessNote company={company} />}
+        {company?.access === "kommune" && company.openMail && <WorkEmailNudge className="mt-3" email={me.data.user.email} domains={company.emailDomains ?? []} />}
         {company?.access === "kommune" && (
           <div className="-mx-2 mt-3">
             <Checkbox checked={consent} onChange={setConsent} label={accessConsentText(company.name, company.orgNr)} />
           </div>
         )}
-        {company?.access === "vipps" ? (
+        {company?.access === "laft" ? null : company?.access === "vipps" ? (
           <div className="mt-4">
             <VippsButton next="/onboarding" label="Bekreft med Vipps" />
             <TextLink onClick={() => setRequesting(true)}>Uten Vipps? Be om tilgang med e-post</TextLink>
@@ -946,9 +1047,18 @@ function LaftOnboarding() {
             <ArrowRight className="size-4" />
           </Button>
         ) : (
-          <Button type="submit" variant="primary" size="lg" className="mt-4 w-full" loading={busy} disabled={!canSubmit}>
+          <Button
+            type="submit"
+            variant={company?.access === "kommune" && company.openMail ? "secondary" : "primary"}
+            size="lg"
+            className="mt-4 w-full"
+            loading={busy}
+            disabled={!canSubmit}
+          >
             {company?.access === "kommune"
-              ? "Send til godkjenning"
+              ? company.openMail
+                ? "Send til manuell godkjenning likevel"
+                : "Send til godkjenning"
               : company?.join === "request"
                 ? "Be om tilgang"
                 : company?.join === "pending"
@@ -1012,6 +1122,7 @@ export function WaitingPage() {
           )}
         </p>
         <p className="mt-4 text-[13.5px] text-muted">Org.nr {formatOrgNr(signup.data.org_nr)}</p>
+        {signup.data.kind === "kommune" && signup.data.openMail && <WorkEmailNudge className="mt-5" email={me.data.user.email} domains={signup.data.emailDomains ?? []} />}
         <Button variant="ghost" className="mt-6 -ml-3" onClick={() => navigate("/login")}>
           Tilbake
         </Button>

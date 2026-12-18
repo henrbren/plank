@@ -27,7 +27,7 @@ export default function MapPage() {
   const { orgId } = useOrg();
   useSetFocus("org", undefined, "Kart");
   const query = useOrgQuery<PropertyMap>("/portfolio/map", {
-    refetchInterval: (q) => (q.state.data?.pending ? 1200 : false),
+    refetchInterval: (q) => (q.state.data?.pending ? 3000 : false),
   });
   const mapEl = useRef<HTMLDivElement>(null);
   const mapRef = useRef<{ map: LeafletMap; layer: LayerGroup } | null>(null);

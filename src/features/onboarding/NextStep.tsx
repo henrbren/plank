@@ -261,7 +261,7 @@ export function NextStepBar() {
   }
 
   // «Start abonnementet» er et salgsargument, ikke et arbeidssteg. Grunnen ligger i siden i stedet.
-  if (!step || step.kind === "pay" || (onHome && step.funnel != null)) return modal;
+  if (!step || step.kind === "pay" || (step.kind === "ask" && /\/models\/[^/]+$/.test(location.pathname)) || (onHome && step.funnel != null)) return modal;
 
   return (
     <>

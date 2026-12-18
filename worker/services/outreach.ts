@@ -12,6 +12,7 @@ import type {
   OutreachCampaign,
   OutreachCampaignDetail,
   OutreachCampaignInput,
+  OutreachExcludedOrg,
   OutreachFunnel,
   OutreachLead,
   OutreachOverview,
@@ -22,6 +23,7 @@ import type {
   OutreachVariantStats,
 } from "../../shared/types";
 import { mergeOutreach, type OutreachMergeData } from "../../shared/outreach";
+import { lockLaftCustomers, unlockLaftCustomer } from "./laftCustomers";
 import { adminLog } from "./admin";
 
 const HOUR = 3_600_000;
@@ -254,6 +256,7 @@ function audienceCte(a: OutreachAudience): { sql: string; params: unknown[] } {
         AND (?5 = 0 OR (l.suppliers IS NOT NULL AND l.suppliers != '[]'))
         AND (?6 = 0 OR (SELECT COUNT(DISTINCT c2.org_nr) FROM outreach_contacts c2 WHERE c2.email = c.email) = 1)
         AND NOT EXISTS (SELECT 1 FROM orgs o WHERE o.org_nr = l.org_nr)
+        AND NOT EXISTS (SELECT 1 FROM outreach_excluded_orgs x WHERE x.org_nr = l.org_nr)
         AND NOT EXISTS (SELECT 1 FROM outreach_suppressions s WHERE s.email = c.email OR s.email = '@' || substr(c.email, instr(c.email, '@') + 1))
         AND NOT EXISTS (SELECT 1 FROM outreach_messages m WHERE m.org_nr = l.org_nr AND m.status = 'sent' AND m.sent_at > ?7)
         AND NOT EXISTS (SELECT 1 FROM outreach_history h WHERE h.org_nr = l.org_nr AND h.sent_at > ?7)
@@ -294,7 +297,7 @@ export async function previewAudience(env: Env, a: OutreachAudience, max: number
     first<{ customers: number; suppressed: number; shared: number; persons: number; unchecked: number; recent: number; other: number }>(
       env.DB,
       `SELECT
-         SUM(EXISTS (SELECT 1 FROM orgs o WHERE o.org_nr = l.org_nr) OR l.registered = 1) AS customers,
+         SUM(EXISTS (SELECT 1 FROM orgs o WHERE o.org_nr = l.org_nr) OR l.registered = 1 OR EXISTS (SELECT 1 FROM outreach_excluded_orgs x WHERE x.org_nr = l.org_nr)) AS customers,
          SUM(EXISTS (SELECT 1 FROM outreach_contacts c JOIN outreach_suppressions s ON s.email = c.email OR s.email = '@' || substr(c.email, instr(c.email, '@') + 1) WHERE c.org_nr = l.org_nr)) AS suppressed,
          SUM(EXISTS (SELECT 1 FROM outreach_contacts c WHERE c.org_nr = l.org_nr AND (SELECT COUNT(DISTINCT c2.org_nr) FROM outreach_contacts c2 WHERE c2.email = c.email) > 1)) AS shared,
          SUM(l.org_form = 'ENK') AS persons,
@@ -671,7 +674,12 @@ async function sendDue(env: Env, c: CampaignRow, allowance: number, t: number): 
        WHERE r.id IN (SELECT value FROM json_each(?))`,
       ids,
     ),
-    all<{ org_nr: string }>(env.DB, `SELECT DISTINCT org_nr FROM orgs WHERE org_nr IN (SELECT value FROM json_each(?))`, orgs),
+    all<{ org_nr: string }>(
+      env.DB,
+      `SELECT org_nr FROM orgs WHERE org_nr IN (SELECT value FROM json_each(?1))
+       UNION SELECT org_nr FROM outreach_excluded_orgs WHERE org_nr IN (SELECT value FROM json_each(?1))`,
+      orgs,
+    ),
     all<{ org_nr: string }>(env.DB, `SELECT DISTINCT org_nr FROM access_requests WHERE org_nr IN (SELECT value FROM json_each(?)) AND status != 'rejected'`, orgs),
     all<{ recipient_id: string }>(
       env.DB,
@@ -1145,7 +1153,7 @@ export async function outreachOverview(env: Env): Promise<OutreachOverview> {
       `SELECT segment, COUNT(*) AS leads, SUM(EXISTS (SELECT 1 FROM outreach_contacts c WHERE c.org_nr = l.org_nr)) AS with_email
        FROM outreach_leads l GROUP BY segment ORDER BY leads DESC`,
     ),
-    first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM outreach_suppressions`),
+    first<{ n: number; orgs: number }>(env.DB, `SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM outreach_excluded_orgs) AS orgs FROM outreach_suppressions`),
     first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM outreach_history`),
     all<CampaignRow>(env.DB, `SELECT * FROM outreach_campaigns ORDER BY created_at DESC`),
   ]);
@@ -1163,6 +1171,7 @@ export async function outreachOverview(env: Env): Promise<OutreachOverview> {
       segments: segments.map((s) => ({ segment: s.segment ?? "Uten segment", leads: s.leads, with_email: s.with_email })),
     },
     suppressions: suppressions?.n ?? 0,
+    excluded_orgs: suppressions?.orgs ?? 0,
     sent_24h: await sentSince(env, t - DAY),
     daily_limit: await dailyLimit(env, t),
     sender: {
@@ -1188,6 +1197,7 @@ export async function listLeads(env: Env, q: string, filter: string): Promise<Ou
     emails: string | null;
     registered: number;
     customer_org_id: string | null;
+    excluded: string | null;
     last_contacted_at: number | null;
     opened: number;
     clicked: number;
@@ -1197,6 +1207,7 @@ export async function listLeads(env: Env, q: string, filter: string): Promise<Ou
        SELECT l.org_nr, l.name, l.org_form, l.segment, l.documents, l.buildings, l.suppliers, l.registered,
               (SELECT json_group_array(json_object('email', c.email, 'source', c.source)) FROM outreach_contacts c WHERE c.org_nr = l.org_nr) AS emails,
               (SELECT o.id FROM orgs o WHERE o.org_nr = l.org_nr ORDER BY o.created_at LIMIT 1) AS customer_org_id,
+              (SELECT x.reason FROM outreach_excluded_orgs x WHERE x.org_nr = l.org_nr) AS excluded,
               MAX(COALESCE((SELECT MAX(m.sent_at) FROM outreach_messages m WHERE m.org_nr = l.org_nr AND m.status = 'sent'), 0),
                   COALESCE((SELECT MAX(h.sent_at) FROM outreach_history h WHERE h.org_nr = l.org_nr), 0)) AS last_contacted_at,
               (EXISTS (SELECT 1 FROM outreach_messages m WHERE m.org_nr = l.org_nr AND m.opened_at IS NOT NULL)
@@ -1211,7 +1222,7 @@ export async function listLeads(env: Env, q: string, filter: string): Promise<Ou
         OR (?2 = 'email' AND emails != '[]')
         OR (?2 = 'contacted' AND last_contacted_at > 0)
         OR (?2 = 'clicked' AND clicked = 1)
-        OR (?2 = 'customers' AND (customer_org_id IS NOT NULL OR registered = 1))
+        OR (?2 = 'customers' AND (customer_org_id IS NOT NULL OR registered = 1 OR excluded IS NOT NULL))
      ORDER BY documents DESC LIMIT 300`,
     term,
     filter,
@@ -1233,6 +1244,7 @@ export async function listLeads(env: Env, q: string, filter: string): Promise<Ou
     })(),
     registered: r.registered === 1,
     customer_org_id: r.customer_org_id,
+    excluded: r.excluded,
     last_contacted_at: r.last_contacted_at || null,
     opened: r.opened === 1,
     clicked: r.clicked === 1,
@@ -1264,6 +1276,54 @@ export async function removeSuppression(env: Env, user: SessionUser, email: stri
   if (row.reason === "unsubscribed" || row.reason === "complained") throw badRequest("Den som har meldt seg av eller klaget, kan bare melde seg på igjen selv.");
   await env.DB.prepare(`DELETE FROM outreach_suppressions WHERE email = ?`).bind(email).run();
   await adminLog(env, user, { action: "outreach.unsuppressed", summary: `Fjernet sperren for ${email}` });
+}
+
+export async function listExcludedOrgs(env: Env): Promise<OutreachExcludedOrg[]> {
+  return all<OutreachExcludedOrg>(env.DB, `SELECT org_nr, name, reason, created_by, created_at FROM outreach_excluded_orgs ORDER BY name COLLATE NOCASE LIMIT 5000`);
+}
+
+/** Tar imot org.nr i fritekst (ett eller mange, med eller uten mellomrom) og stopper det som står i kø til dem */
+export async function addExcludedOrgs(env: Env, user: SessionUser, raw: string, reason: string): Promise<{ added: number; stopped: number; locked: number }> {
+  const nrs = [...new Set((raw.match(/(?<!\d)\d{3} ?\d{3} ?\d{3}(?!\d)/g) ?? []).map((s) => s.replace(/\s/g, "")))];
+  if (!nrs.length) throw badRequest("Fant ingen organisasjonsnumre (9 siffer)");
+  if (nrs.length > 2000) throw badRequest("Maks 2000 om gangen");
+  const t = now();
+  let added = 0;
+  let stopped = 0;
+  for (const part of chunks(nrs, 500)) {
+    const json = JSON.stringify(part);
+    const [ins, stop] = await env.DB.batch([
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO outreach_excluded_orgs (org_nr, name, reason, created_by, created_at)
+         SELECT j.value, (SELECT l.name FROM outreach_leads l WHERE l.org_nr = j.value), ?2, ?3, ?4 FROM json_each(?1) j`,
+      ).bind(json, reason, user.email, t),
+      env.DB.prepare(
+        `UPDATE outreach_recipients SET status = 'stopped', stop_reason = ?2, next_at = NULL
+         WHERE status IN ('queued', 'waiting') AND org_nr IN (SELECT value FROM json_each(?1))`,
+      ).bind(json, `Kunde fra før: ${reason}`),
+    ]);
+    added += ins?.meta.changes ?? 0;
+    stopped += stop?.meta.changes ?? 0;
+  }
+  const locked = await lockLaftCustomers(env, nrs);
+  await adminLog(env, user, {
+    action: "outreach.excluded",
+    summary:
+      `La ${added} virksomheter på listen over kunder fra før (${reason})` +
+      `${stopped ? `, stoppet ${stopped} i kø` : ""}${locked ? `, stengte ${locked} ${locked === 1 ? "konto" : "kontoer"}` : ""}`,
+  });
+  return { added, stopped, locked };
+}
+
+export async function removeExcludedOrg(env: Env, user: SessionUser, orgNr: string) {
+  const row = await first<{ name: string | null }>(env.DB, `SELECT name FROM outreach_excluded_orgs WHERE org_nr = ?`, orgNr);
+  if (!row) throw notFound("Virksomheten");
+  await env.DB.prepare(`DELETE FROM outreach_excluded_orgs WHERE org_nr = ?`).bind(orgNr).run();
+  const reopened = await unlockLaftCustomer(env, orgNr);
+  await adminLog(env, user, {
+    action: "outreach.unexcluded",
+    summary: `Fjernet ${row.name ?? orgNr} fra listen over kunder fra før${reopened ? `, og åpnet ${reopened === 1 ? "kontoen" : `${reopened} kontoer`} igjen` : ""}`,
+  });
 }
 
 export function defaultCampaign(env: Env, user: SessionUser): OutreachCampaignInput {

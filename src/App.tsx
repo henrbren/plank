@@ -2,6 +2,7 @@ import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { createBrowserRouter, Navigate, Outlet, useParams, useRouteError } from "react-router";
 import { Button, Loading } from "./components/ui";
 import { clearChunkReload, isChunkError, reloadOnceForStaleChunk } from "./lib/chunk";
+import { SUPPLIER_PORTAL } from "@shared/features";
 import { LoginPage, OnboardingPage, RootRedirect, SendDemoPage, VerifyPage, WaitingPage } from "./pages/auth";
 import { VippsCallbackPage } from "./features/auth/VippsCallback";
 import { FunnelPage } from "./features/onboarding/Funnel";
@@ -77,6 +78,7 @@ function lazyPage(loader: () => Promise<{ default: ComponentType }>) {
 }
 
 const ModelPage = lazyPage(() => import("./features/ifc/ModelPage"));
+const FederatedPage = lazyPage(() => import("./features/ifc/federation/FederatedPage"));
 const MapPage = lazyPage(() => import("./pages/map"));
 
 const lazyEl = (el: ReactNode) => <Suspense fallback={<Loading />}>{el}</Suspense>;
@@ -138,15 +140,17 @@ export const router = createBrowserRouter([
   { path: "/q/:code", element: <QrScanPage /> },
   { path: "/bli-med", element: <JoinPage /> },
   { path: "/o/:orgId/qr-merker", element: <QrPrintPage /> },
-  {
-    path: "/leverandor",
-    element: <SupplierLayout />,
-    children: [
-      { index: true, element: <SupplierIndex /> },
-      { path: ":sid", element: <SupplierPage /> },
-      { path: ":sid/:orgId", element: <SupplierAreaPage /> },
-    ],
-  },
+  SUPPLIER_PORTAL
+    ? {
+        path: "/leverandor",
+        element: <SupplierLayout />,
+        children: [
+          { index: true, element: <SupplierIndex /> },
+          { path: ":sid", element: <SupplierPage /> },
+          { path: ":sid/:orgId", element: <SupplierAreaPage /> },
+        ],
+      }
+    : { path: "/leverandor/*", element: <Navigate to="/" replace /> },
   {
     path: "/admin",
     element: <AdminLayout />,
@@ -195,6 +199,7 @@ export const router = createBrowserRouter([
       { path: "agents/:id", element: <AgentEditPage /> },
       { path: "artifacts", element: <ModuleGate module="sider"><ArtifactsPage /></ModuleGate> },
       { path: "artifacts/:id", element: <ModuleGate module="sider"><ArtifactPage /></ModuleGate> },
+      { path: "models/samlet", element: <ModuleGate module="drift">{lazyEl(<FederatedPage />)}</ModuleGate> },
       { path: "models/:id", element: <ModuleGate module="drift">{lazyEl(<ModelPage />)}</ModuleGate> },
       { path: "conversations/:id", element: <ConversationPage /> },
       { path: "boligmappa", element: <ModuleGate module="drift"><BoligmappaPage /></ModuleGate> },

@@ -3,7 +3,7 @@ import { all, first } from "../lib/db";
 import { escapeHtml, newId, now } from "../lib/util";
 import { logActivity } from "../lib/activity";
 import { isPlatformAdmin } from "../lib/billing";
-import { brregRoles, municipalEmailDomain, nameMatches, type BrregCompany } from "../lib/brreg";
+import { brregRoles, lookupBrreg, municipalEmailDomain, municipalEmailDomains, nameMatches, type BrregCompany } from "../lib/brreg";
 import { fetchAccessDecision, grantedBuildingCount, msBase, sendAccessRequest } from "../lib/boligmappaMs";
 import { boligmappaConfigured, connectBoligmappa, setBoligmappaNotify, startBoligmappaTransfer } from "../lib/boligmappa";
 import { emailConfigured, emailLayout, sendEmail } from "../lib/email";
@@ -14,6 +14,9 @@ import { grantAgents } from "./laft";
 import { joinByOrgNr } from "./legacy";
 import { accessConsentText } from "../../shared/access";
 import { BRANDS, type Brand, type BrandId } from "../../shared/brand";
+import { isOpenMail } from "../../shared/email";
+import { legalProfile } from "../../shared/legal";
+import { isLaftCustomer, laftCustomerMessage } from "./laftCustomers";
 
 export interface AccessRequestRow {
   id: string;
@@ -40,6 +43,7 @@ export interface AccessRequestRow {
   org_id: string | null;
   created_at: number;
   bm_notify: number;
+  work_email_asked_at: number | null;
 }
 
 export interface AccessContext {
@@ -174,6 +178,7 @@ export async function createAccessRequest(
     org_id: null,
     created_at: now(),
     bm_notify: input.bmNotify ? 1 : 0,
+    work_email_asked_at: null,
   };
   await env.DB.prepare(
     `INSERT INTO access_requests (id, kind, org_nr, org_name, org_form, brand, origin, email, name, user_id, consent_text, consent_at, ip, context, status, created_at, bm_notify)
@@ -204,8 +209,78 @@ export async function createAccessRequest(
     deliver: async () => {
       await deliver(env, row);
       await notifyStaff(env, row, brand);
+      if (row.kind === "kommune" && isOpenMail(row.email)) await askForWorkEmail(env, row, { company });
     },
   };
+}
+
+/**
+ * Ber den som har bedt om tilgang til en kommune med privat e-post om å logge inn med adressen i kommunen i stedet.
+ * Da kommer de rett inn uten godkjenning. Svar på e-posten går til leverandøren, så de uten slik adresse kan forklare hvem de er.
+ */
+export async function askForWorkEmail(env: Env, row: AccessRequestRow, opts: { company?: BrregCompany } = {}): Promise<boolean> {
+  if (row.kind !== "kommune" || row.status !== "pending" || (await isLaftCustomer(env, row.org_nr))) return false;
+  const brand = brandFor(row.brand);
+  const company = opts.company ?? (await lookupBrreg(row.org_nr).catch(() => null));
+  const domain = company ? municipalEmailDomains(company)[0] : undefined;
+  const kommune = row.org_name ?? company?.name ?? row.org_nr;
+  const example = domain ? `navn@${domain}` : "adressen din i kommunen";
+  const login = `${row.origin.replace(/\/$/, "")}/login?intent=kommune`;
+  const first = row.name.includes("@") ? "" : row.name.trim().split(/\s+/)[0] ?? "";
+  const greeting = first ? `Hei ${first},` : "Hei,";
+  const replyTo = legalProfile(brand.id).provider.email;
+
+  if (!emailConfigured(env)) {
+    if (env.DEV_MODE !== "true") return false;
+    console.log(`[plank] Ber ${row.email} bruke kommunal e-post (${example}): ${login}`);
+  } else {
+    await sendEmail(env, {
+      to: row.email,
+      from: emailFrom(env, brand),
+      replyTo,
+      idempotencyKey: `access-work-email-${row.id}`,
+      subject: `Raskere tilgang til ${kommune} i ${brand.name}`,
+      html: emailLayout({
+        brand: brand.name,
+        title: "Bruk e-postadressen din i kommunen",
+        bodyHtml:
+          `<p>${escapeHtml(greeting)}</p>` +
+          `<p>Vi har fått forespørselen din om tilgang til <b>${escapeHtml(kommune)}</b> i ${escapeHtml(brand.name)}. Den er sendt fra ${escapeHtml(row.email)}, som er en privat adresse. ` +
+          `Før vi gir tilgang til kommunens bygg og dokumenter, må vi da sjekke manuelt at du jobber i kommunen, og det tar tid.</p>` +
+          `<p>Raskest er å logge inn med e-postadressen din i kommunen (<b>${escapeHtml(example)}</b>). Da kommer du rett inn, uten å vente på oss.</p>` +
+          `<p>Har du ikke e-post i kommunen, for eksempel fordi du er innleid, kan du svare på denne e-posten med stillingen din og hvem i kommunen vi kan bekrefte med. Da går vi gjennom forespørselen.</p>`,
+        cta: { label: "Logg inn med e-post fra kommunen", url: login },
+        footer: `Du får denne e-posten fordi noen ba om tilgang til ${kommune} med denne adressen. Var det ikke deg, kan du se bort fra den.`,
+      }),
+      text:
+        `${greeting}\n\nVi har fått forespørselen din om tilgang til ${kommune} i ${brand.name}. Den er sendt fra ${row.email}, som er en privat adresse. ` +
+        `Før vi gir tilgang til kommunens bygg og dokumenter, må vi da sjekke manuelt at du jobber i kommunen, og det tar tid.\n\n` +
+        `Raskest er å logge inn med e-postadressen din i kommunen (${example}). Da kommer du rett inn, uten å vente på oss:\n${login}\n\n` +
+        `Har du ikke e-post i kommunen, for eksempel fordi du er innleid, kan du svare på denne e-posten med stillingen din og hvem i kommunen vi kan bekrefte med. Da går vi gjennom forespørselen.`,
+    });
+  }
+  await env.DB.prepare(`UPDATE access_requests SET work_email_asked_at = ? WHERE id = ?`).bind(now(), row.id).run();
+  return true;
+}
+
+/** Admin: send «bruk e-posten i kommunen» til de valgte kommuneforespørslene som fortsatt venter */
+export async function askPendingForWorkEmail(env: Env, ids: string[]): Promise<{ sent: number; failed: number }> {
+  const rows = await all<AccessRequestRow>(
+    env.DB,
+    `SELECT * FROM access_requests WHERE id IN (SELECT value FROM json_each(?)) AND kind = 'kommune' AND status = 'pending'`,
+    JSON.stringify(ids),
+  );
+  let sent = 0;
+  let failed = 0;
+  for (const row of rows) {
+    try {
+      if (await askForWorkEmail(env, row)) sent++;
+    } catch (err) {
+      failed++;
+      console.error("Kunne ikke be om kommunal e-post", row.id, err);
+    }
+  }
+  return { sent, failed };
 }
 
 export interface AccessDecision {
@@ -325,6 +400,26 @@ async function sendDecisionEmail(env: Env, row: AccessRequestRow, brand: Brand, 
     });
     return;
   }
+  if (await isLaftCustomer(env, row.org_nr)) {
+    const message = laftCustomerMessage(company, row.kind === "kommune");
+    await sendEmail(env, {
+      to: row.email,
+      from: emailFrom(env, brand),
+      replyTo: legalProfile(brand.id).provider.email,
+      idempotencyKey: `access-rejected-${row.id}`,
+      subject: `${company} er allerede kunde hos LAFT`,
+      html: emailLayout({
+        brand: brand.name,
+        title: "Dere er allerede kunde hos LAFT",
+        bodyHtml:
+          `<p>Takk for forespørselen om tilgang til <b>${escapeHtml(company)}</b> i ${escapeHtml(brand.name)}.</p><p>${escapeHtml(message)}</p>` +
+          "<p>Har du spørsmål, kan du svare på denne e-posten.</p>",
+        ...(row.kind === "kommune" ? { cta: { label: "Gå til LAFT Kommune", url: "https://kommune.laft.io" } } : {}),
+      }),
+      text: `Takk for forespørselen om tilgang til ${company} i ${brand.name}.\n\n${message}\n\nHar du spørsmål, kan du svare på denne e-posten.`,
+    });
+    return;
+  }
   await sendEmail(env, {
     to: row.email,
     from: emailFrom(env, brand),
@@ -359,6 +454,10 @@ export async function decideAccessRequest(env: Env, id: string, decision: Access
   }
 
   const brand = brandFor(row.brand);
+  // LAFT-kunder fra før skal ikke inn i Plank, selv om forespørselen blir godkjent i boligmappa-ms
+  if (decision.status === "approved" && (await isLaftCustomer(env, row.org_nr))) {
+    decision = { status: "rejected", note: laftCustomerMessage(row.org_name ?? row.org_nr, row.kind === "kommune"), decidedBy: decision.decidedBy };
+  }
   try {
     const orgId = decision.status === "approved" ? await provision(env, row, brand) : null;
     await env.DB.prepare(`UPDATE access_requests SET status = ?, decision_note = ?, decided_by = ?, decided_at = ?, org_id = ? WHERE id = ?`)

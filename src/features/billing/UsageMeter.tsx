@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
 import { PLANS, type BillingInfo } from "@shared/types";
 import { useOrg, useOrgQuery } from "@/lib/app";
@@ -9,32 +9,34 @@ import { cn } from "@/components/ui";
 export function UsageMeter() {
   const { orgId } = useOrg();
   const billing = useOrgQuery<BillingInfo>("/billing");
-  const [open, setOpen] = useState(false);
-  const [pinned, setPinned] = useState(false);
+  const [mode, setMode] = useState<"closed" | "hover" | "pinned">("closed");
   const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const closeTimer = useRef<number | undefined>(undefined);
+  const id = useId();
   const usage = billing.data?.usage;
+  const open = mode !== "closed";
 
   useEffect(() => {
-    if (!pinned) return;
-    const onPointer = (e: PointerEvent) => {
-      if (!root.current?.contains(e.target as Node)) {
-        setPinned(false);
-        setOpen(false);
-      }
+    if (!open) return;
+    const outside = (e: Event) => {
+      if (!root.current?.contains(e.target as Node)) setMode("closed");
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setPinned(false);
-        setOpen(false);
-      }
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (root.current?.contains(document.activeElement)) trigger.current?.focus();
+      setMode("closed");
     };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
     return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
+      window.clearTimeout(closeTimer.current);
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
     };
-  }, [pinned]);
+  }, [open]);
 
   if (!usage) return null;
 
@@ -53,23 +55,23 @@ export function UsageMeter() {
     <div
       ref={root}
       className="relative"
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => {
-        if (!pinned) setOpen(false);
+      onPointerEnter={(e) => {
+        window.clearTimeout(closeTimer.current);
+        if (e.pointerType === "mouse") setMode((m) => (m === "closed" ? "hover" : m));
+      }}
+      onPointerLeave={() => {
+        window.clearTimeout(closeTimer.current);
+        closeTimer.current = window.setTimeout(() => {
+          setMode((m) => (m === "hover" && !root.current?.contains(document.activeElement) ? "closed" : m));
+        }, 220);
       }}
     >
       <button
+        ref={trigger}
         type="button"
         aria-expanded={open}
-        onClick={() => {
-          if (pinned) {
-            setPinned(false);
-            setOpen(false);
-          } else {
-            setPinned(true);
-            setOpen(true);
-          }
-        }}
+        aria-controls={open ? id : undefined}
+        onClick={() => setMode((m) => (m === "pinned" ? "closed" : "pinned"))}
         className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-nav-ink hover:bg-nav-hover"
       >
         <span className="text-[12px] font-medium text-nav-ink-2">AI-bruk</span>
@@ -80,42 +82,40 @@ export function UsageMeter() {
         )}
       </button>
       {open && (
-        <div className="absolute right-0 bottom-full left-0 z-20 mb-1 rounded-xl border border-line bg-panel p-3 shadow-pop">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-[12.5px] font-medium">{free ? "Gratis før abonnement" : "Denne måneden"}</span>
-            {paying && <span className="text-[11.5px] text-muted">{PLANS[b.plan].name}</span>}
-          </div>
-          <div className="mt-1 text-[20px] font-semibold tabular-nums tracking-tight">{pct} %</div>
-          <div className="mt-2 h-2 overflow-hidden rounded-full bg-panel-2">
-            <div className={cn("h-full rounded-full", tone === "bad" ? "bg-bad" : tone === "warn" ? "bg-warn" : "bg-accent")} style={{ width: `${bar}%` }} />
-          </div>
-          <p className="mt-2 text-[12.5px] leading-relaxed text-ink-2">
-            {free ? `${formatOre(Math.min(used, total))} av ${formatOre(total)} gratis AI-bruk.` : `${formatOre(used)} av ${formatOre(usage.includedOre)} inkludert.`}
-          </p>
-          {usage.paused && <p className="mt-1 text-[12.5px] text-bad">Grensen for ekstra bruk er nådd. Agentene er satt på pause.</p>}
-          {free && used >= total && <p className="mt-1 text-[12.5px] text-bad">Brukt opp. Agentene starter igjen når abonnementet er startet.</p>}
-          {free && free.documents_waiting > 0 && (
-            <p className="mt-1 text-[12.5px] text-ink-2">{free.documents_waiting} dokumenter venter på abonnement før AI leser dem.</p>
-          )}
-          {paying && !usage.paused && over > 0 && usage.extraOre > 0 && (
-            <p className="mt-1 text-[12.5px] text-ink-2">
-              {formatOre(usage.extraOre)} ekstra{usage.limitOre !== null ? ` av grensen på ${formatOre(usage.limitOre)}` : ""}.
+        <div id={id} className="absolute inset-x-0 bottom-full z-20 pb-1">
+          <div className="max-h-[calc(100dvh-11rem)] overflow-y-auto rounded-xl border border-line bg-panel p-3 text-ink shadow-pop">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[12.5px] font-medium">{free ? "Gratis før abonnement" : "Denne måneden"}</span>
+              {paying && <span className="text-[11.5px] text-muted">{PLANS[b.plan].name}</span>}
+            </div>
+            <div className="mt-1 text-[20px] font-semibold tabular-nums tracking-tight">{pct} %</div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-panel-2">
+              <div className={cn("h-full rounded-full", tone === "bad" ? "bg-bad" : tone === "warn" ? "bg-warn" : "bg-accent")} style={{ width: `${bar}%` }} />
+            </div>
+            <p className="mt-2 text-[12.5px] leading-relaxed text-ink-2">
+              {free ? `${formatOre(Math.min(used, total))} av ${formatOre(total)} gratis AI-bruk.` : `${formatOre(used)} av ${formatOre(usage.includedOre)} inkludert.`}
             </p>
-          )}
-          {paying && over > 0 && usage.extraOre === 0 && <p className="mt-1 text-[12.5px] text-ink-2">Det som går over, trekkes fra kredittene.</p>}
-          {usage.creditOre > 0 && (
-            <p className="mt-1 text-[12.5px] text-ink-2">
-              Kreditter: {formatOre(usage.creditOre)} igjen
-              {usage.creditExpiresAt ? `, til ${formatDate(usage.creditExpiresAt)}` : ""}.
-            </p>
-          )}
-          {!paying && !b.managed && (
-            <p className="mt-1 text-[12.5px] leading-relaxed text-muted">Faktureres ikke. Et abonnement inkluderer AI-bruk hver måned.</p>
-          )}
-          {b.managed && <p className="mt-1 text-[12.5px] text-muted">AI-bruk på denne kontoen faktureres ikke.</p>}
-          <Link to={`/o/${orgId}/abonnement`} className="mt-2 inline-block text-[12.5px] text-ink underline">
-            {usage.paused ? "Hev grensen" : free ? "Velg plan" : "Abonnement og bruk"}
-          </Link>
+            {usage.paused && <p className="mt-1 text-[12.5px] text-bad">Grensen for ekstra bruk er nådd. Agentene er satt på pause.</p>}
+            {free && used >= total && <p className="mt-1 text-[12.5px] text-bad">Brukt opp. Agentene starter igjen når abonnementet er startet.</p>}
+            {free && free.documents_waiting > 0 && <p className="mt-1 text-[12.5px] text-ink-2">{free.documents_waiting} dokumenter venter på abonnement før AI leser dem.</p>}
+            {paying && !usage.paused && over > 0 && usage.extraOre > 0 && (
+              <p className="mt-1 text-[12.5px] text-ink-2">
+                {formatOre(usage.extraOre)} ekstra{usage.limitOre !== null ? ` av grensen på ${formatOre(usage.limitOre)}` : ""}.
+              </p>
+            )}
+            {paying && over > 0 && usage.extraOre === 0 && <p className="mt-1 text-[12.5px] text-ink-2">Det som går over, trekkes fra kredittene.</p>}
+            {usage.creditOre > 0 && (
+              <p className="mt-1 text-[12.5px] text-ink-2">
+                Kreditter: {formatOre(usage.creditOre)} igjen
+                {usage.creditExpiresAt ? `, til ${formatDate(usage.creditExpiresAt)}` : ""}.
+              </p>
+            )}
+            {!paying && !b.managed && <p className="mt-1 text-[12.5px] leading-relaxed text-muted">Faktureres ikke. Et abonnement inkluderer AI-bruk hver måned.</p>}
+            {b.managed && <p className="mt-1 text-[12.5px] text-muted">AI-bruk på denne kontoen faktureres ikke.</p>}
+            <Link to={`/o/${orgId}/abonnement`} onClick={() => setMode("closed")} className="mt-2 inline-block text-[12.5px] text-ink underline">
+              {usage.paused ? "Hev grensen" : free ? "Velg plan" : "Abonnement og bruk"}
+            </Link>
+          </div>
         </div>
       )}
     </div>

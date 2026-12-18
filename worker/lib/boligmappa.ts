@@ -1913,16 +1913,20 @@ export async function fetchAddedBuildings(env: Env, orgId: string, actor: BmActo
   return false;
 }
 
+/**
+ * Bygg (alias b i bm_buildings) som tas inn. Bygg fra tilgangslistene uten adresse og uten dokumenter ville blitt tomme
+ * bygg uten navn. Med adresse tas de inn, så kunden ser bygget og at vi venter på dokumentene fra Boligmappa.
+ */
+const IMPORTABLE_BUILDING_SQL = `(b.estate_key NOT LIKE '${LAFT_ESTATE}%' OR b.address IS NOT NULL OR EXISTS (
+  SELECT 1 FROM bm_documents d WHERE d.org_id = b.org_id AND d.owner_kind = 'building' AND d.owner_bmn = b.bmn
+))`;
+
 /** Bygg og løse boenheter som kan tas inn. `actionable` er hvor mange av dem som har noe nytt å hente. */
 async function importableBmns(env: Env, orgId: string): Promise<{ picks: string[]; actionable: number; overQuota: number; limit: number }> {
-  // Bygg fra tilgangslistene uten adresse og uten dokumenter ville blitt tomme bygg uten navn. Med adresse tas de inn,
-  // så kunden ser bygget og at vi venter på dokumentene fra Boligmappa.
   const buildings = await all<{ bmn: string; imported: number }>(
     env.DB,
     `SELECT b.bmn, EXISTS (SELECT 1 FROM buildings x WHERE x.org_id = b.org_id AND x.boligmappa_number = b.bmn) AS imported
-     FROM bm_buildings b WHERE b.org_id = ? AND (b.estate_key NOT LIKE '${LAFT_ESTATE}%' OR b.address IS NOT NULL OR EXISTS (
-       SELECT 1 FROM bm_documents d WHERE d.org_id = b.org_id AND d.owner_kind = 'building' AND d.owner_bmn = b.bmn
-     )) ORDER BY b.name`,
+     FROM bm_buildings b WHERE b.org_id = ? AND ${IMPORTABLE_BUILDING_SQL} ORDER BY b.name`,
     orgId,
   );
   const looseUnits = await all<{ bmn: string; imported: number }>(
@@ -1958,8 +1962,9 @@ async function importableBmns(env: Env, orgId: string): Promise<{ picks: string[
     ...units.filter((u) => hasWaiting.has(u.pick)).map((u) => u.pick),
     ...units.filter((u) => !u.imported).map((u) => u.pick),
   ]);
+  // Bygg som allerede er inne og ikke har noe som venter, gir ingenting å gjøre. De tas bare med når det ikke er noe annet.
   return {
-    picks: [...new Set([...fresher, ...done, ...units.map((u) => u.pick)])].slice(0, 200),
+    picks: (fresher.size > 0 ? [...fresher] : [...new Set([...done, ...units.map((u) => u.pick)])]).slice(0, 200),
     actionable: fresher.size,
     overQuota: Math.max(0, fresh.length - free),
     limit,
@@ -2062,11 +2067,15 @@ const WATCH_INTERVAL_MS = 24 * 60 * 60_000;
 const WATCH_LEASE_MS = 3 * 60 * 60_000;
 /** Neste forsøk når Boligmappa ikke svarte, uten å vise hentingen som stoppet. */
 const WATCH_RETRY_MS = 6 * 60 * 60_000;
-/** Tak på steg i én kjede, så en organisasjon ikke løper i det uendelige. */
-const MAX_CHAIN = 500;
+/**
+ * Tak på steg i én kjede, så en organisasjon ikke løper i det uendelige. Et steg går gjennom LIST_CONCURRENCY lister,
+ * så taket må romme alle byggene og boenhetene til de største kundene med god margin.
+ */
+const MAX_CHAIN = 10_000;
 
 interface TransferSource extends SourceRow {
   auto_import: number;
+  transfer_chain: string | null;
   transfer_mail_at: number | null;
   notify_watermark: number | null;
   watch_at: number | null;
@@ -2111,13 +2120,24 @@ export async function startBoligmappaTransfer(
   await kickTransfer(env, orgId, actor, ctx);
 }
 
+/**
+ * Ny overføringskjede. Eldre kjeder for organisasjonen ser at tokenet er byttet og stopper ved neste steg.
+ * refresh går gjennom alle dokumentlistene på nytt når resten er ferdig. En kjede som fortsetter der en annen stoppet,
+ * skal ikke gjøre det, ellers begynner en stor kunde forfra hver gang og blir aldri ferdig.
+ */
+async function newTransferJob(env: Env, orgId: string, actor: BmActor, refresh = true): Promise<Extract<BoligmappaJob, { kind: "transfer" }>> {
+  const chain = newId("chn");
+  await env.DB.prepare(`UPDATE bm_sources SET transfer_chain = ? WHERE org_id = ?`).bind(chain, orgId).run();
+  return { kind: "transfer", orgId, actor, steps: 0, refresh, chain };
+}
+
 async function kickTransfer(
   env: Env,
   orgId: string,
   actor: BmActor,
   ctx?: { waitUntil(promise: Promise<unknown>): void },
 ): Promise<void> {
-  const job: Extract<BoligmappaJob, { kind: "transfer" }> = { kind: "transfer", orgId, actor, steps: 0, refresh: true };
+  const job = await newTransferJob(env, orgId, actor);
   if (!ctx) {
     await enqueue(env, job);
     return;
@@ -2164,20 +2184,36 @@ export async function retryBoligmappaTransfer(
 /** Leser status. Gjør ingen arbeid, så siden kan spørre ofte. */
 export async function transferStatus(env: Env, orgId: string): Promise<TransferStatus> {
   const source = await transferSourceOf(env, orgId);
-  const [counts, pending, failed, agents] = await Promise.all([
+  const listing = source?.status === "syncing" && source.phase === "documents";
+  const [counts, pending, failed, agents, importable, lists] = await Promise.all([
     importedCounts(env, orgId),
     first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM bm_documents WHERE org_id = ? AND imported_document_id IS NULL AND error IS NULL`, orgId),
     first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM bm_documents WHERE org_id = ? AND imported_document_id IS NULL AND error IS NOT NULL`, orgId),
     agentCounts(env, orgId),
+    first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM bm_buildings b WHERE b.org_id = ? AND ${IMPORTABLE_BUILDING_SQL}`, orgId),
+    listing
+      ? first<{ checked: number; total: number }>(
+          env.DB,
+          `SELECT SUM(checked) AS checked, SUM(total) AS total FROM (
+             SELECT COUNT(docs_fetched_at) AS checked, COUNT(*) AS total FROM bm_buildings WHERE org_id = ?1
+             UNION ALL SELECT COUNT(docs_fetched_at), COUNT(*) FROM bm_units WHERE org_id = ?1
+           )`,
+          orgId,
+        )
+      : Promise.resolve(null),
   ]);
+  // Bygg som aldri tas inn (fra tilgangslistene, uten adresse og dokumenter), skal ikke holde igjen «Legger inn bygg».
+  const buildingCount = Math.min(source?.building_count ?? 0, importable?.n ?? 0);
   const base = {
     configured: boligmappaConfigured(env),
-    buildingCount: source?.building_count ?? 0,
+    buildingCount,
     importedBuildings: counts.buildings,
     documentCount: source?.document_count ?? 0,
     importedDocuments: counts.documents,
     remainingDocuments: pending?.n ?? 0,
     failedDocuments: failed?.n ?? 0,
+    listsChecked: lists?.checked ?? 0,
+    listsTotal: lists?.total ?? 0,
     message: source?.error ?? null,
     retryInMs: source?.retry_at && source.retry_at > now() ? source.retry_at - now() : null,
     mailed: Boolean(source?.transfer_mail_at),
@@ -2191,7 +2227,7 @@ export async function transferStatus(env: Env, orgId: string): Promise<TransferS
   if ((source.transfer_mail_at || settled) && source.status !== "error") return { ...base, active, stage: "done" };
   if (source.status === "error") return { ...base, active, stage: "error" };
   if (counts.buildings === 0) return { ...base, active, stage: "buildings" };
-  if (counts.buildings < source.building_count) return { ...base, active, stage: "import" };
+  if (counts.buildings < buildingCount) return { ...base, active, stage: "import" };
   return { ...base, active, stage: "documents" };
 }
 
@@ -2436,6 +2472,16 @@ async function runTransferStep(env: Env, job: Extract<BoligmappaJob, { kind: "tr
   }
   const source = await transferSourceOf(env, job.orgId);
   if (!source) return null;
+  // Bare én kjede per organisasjon. Jobber fra før tokenet fantes tar det hvis ingen har det.
+  if (!job.chain) {
+    if (source.transfer_chain) return null;
+    const chain = newId("chn");
+    const claimed = await env.DB.prepare(`UPDATE bm_sources SET transfer_chain = ? WHERE org_id = ? AND transfer_chain IS NULL`).bind(chain, job.orgId).run();
+    if (!claimed.meta.changes) return null;
+    job = { ...job, chain };
+  } else if (job.chain !== source.transfer_chain) {
+    return null;
+  }
   if (source.transfer_mail_at) {
     if (source.auto_import) await turnOffTransfer(env, job.orgId);
     return null;
@@ -2444,10 +2490,14 @@ async function runTransferStep(env: Env, job: Extract<BoligmappaJob, { kind: "tr
     job: { ...job, ...patch, steps: job.steps + 1 },
     delayMs,
   });
-  const counts = await importedCounts(env, job.orgId);
+  const [counts, importable] = await Promise.all([
+    importedCounts(env, job.orgId),
+    first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM bm_buildings b WHERE b.org_id = ? AND ${IMPORTABLE_BUILDING_SQL}`, job.orgId),
+  ]);
   const importing = { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p), deferProcessing: true as const };
 
-  if (source.building_count > counts.buildings) {
+  // Bygg som aldri tas inn, må ikke telle her. Da ville hvert steg gått gjennom 200 bygg før fire nye lister.
+  if (Math.min(source.building_count, importable?.n ?? 0) > counts.buildings) {
     // Uten noe nytt å hente ville et steg gått med til å gå gjennom 200 bygg som allerede er inne, og listene ville stått.
     const { picks, actionable } = await importableBmns(env, job.orgId);
     if (picks.length > 0 && actionable > 0) {
@@ -2710,13 +2760,13 @@ export async function runAutoImports(env: Env, ctx: { waitUntil(promise: Promise
   );
   for (const row of rows) {
     const actor = transferActor(row);
+    let job = await newTransferJob(env, row.org_id, actor, false);
     if (env.BOLIGMAPPA_QUEUE) {
-      const queued = await enqueue(env, { kind: "transfer", orgId: row.org_id, actor, steps: 0, refresh: true });
+      const queued = await enqueue(env, job);
       if (queued) await touchSource(env, row.org_id);
       continue;
     }
     const deadline = Date.now() + CRON_BUDGET_MS;
-    let job: Extract<BoligmappaJob, { kind: "transfer" }> = { kind: "transfer", orgId: row.org_id, actor, steps: 0, refresh: true };
     for (let i = 0; i < CRON_STEPS_PER_ORG && Date.now() < deadline; i++) {
       try {
         const follow = await runTransferStep(env, job, ctx);
@@ -2801,7 +2851,7 @@ export type BoligmappaJob =
   | { kind: "sync"; orgId: string; steps: number }
   | { kind: "import"; orgId: string; actor: BmActor; bmns: string[]; steps: number; refresh: boolean }
   | { kind: "drain"; orgId: string; steps: number }
-  | { kind: "transfer"; orgId: string; actor: BmActor; steps: number; refresh: boolean }
+  | { kind: "transfer"; orgId: string; actor: BmActor; steps: number; refresh: boolean; chain?: string }
   | { kind: "watch"; orgId: string; actor: BmActor; steps: number; refresh: boolean }
   | { kind: "hook"; orgId: string; steps: number };
 
@@ -3148,11 +3198,18 @@ function isActor(actor: BmActor | undefined): actor is BmActor {
 
 function asJob(value: unknown): BoligmappaJob | null {
   if (!value || typeof value !== "object") return null;
-  const row = value as { kind?: string; orgId?: string; steps?: number; actor?: BmActor; bmns?: unknown; refresh?: boolean };
+  const row = value as { kind?: string; orgId?: string; steps?: number; actor?: BmActor; bmns?: unknown; refresh?: boolean; chain?: unknown };
   if (typeof row.orgId !== "string" || typeof row.steps !== "number") return null;
   if (row.kind === "sync" || row.kind === "drain" || row.kind === "hook") return { kind: row.kind, orgId: row.orgId, steps: row.steps };
   if (row.kind === "transfer" && isActor(row.actor)) {
-    return { kind: "transfer", orgId: row.orgId, steps: row.steps, actor: { type: row.actor.type, id: row.actor.id, name: row.actor.name }, refresh: row.refresh !== false };
+    return {
+      kind: "transfer",
+      orgId: row.orgId,
+      steps: row.steps,
+      actor: { type: row.actor.type, id: row.actor.id, name: row.actor.name },
+      refresh: row.refresh !== false,
+      chain: typeof row.chain === "string" ? row.chain : undefined,
+    };
   }
   if (row.kind === "watch" && isActor(row.actor)) {
     return { kind: "watch", orgId: row.orgId, steps: row.steps, actor: { type: row.actor.type, id: row.actor.id, name: row.actor.name }, refresh: row.refresh === true };

@@ -2,8 +2,8 @@ import { useDeferredValue, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Ban, Download, Mail, Plus, Search, Send } from "lucide-react";
-import type { OutreachCampaign, OutreachCampaignInput, OutreachLead, OutreachOverview, OutreachStatus, OutreachSuppression } from "@shared/types";
-import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, Loading, PageHeader, Select, Stat, Tabs, useConfirm, type Tone } from "@/components/ui";
+import type { OutreachCampaign, OutreachCampaignInput, OutreachExcludedOrg, OutreachLead, OutreachOverview, OutreachStatus, OutreachSuppression } from "@shared/types";
+import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, Loading, PageHeader, Select, Stat, Tabs, Textarea, useConfirm, type Tone } from "@/components/ui";
 import { api } from "@/lib/api";
 import { formatNumber, formatOrgNr } from "@/lib/format";
 import { Ago, Muted, SectionTitle, Table, Td, Th, useAdminAction } from "./shared";
@@ -64,12 +64,17 @@ export function AdminOutreach() {
         tabs={[
           { value: "kampanjer", label: "Kampanjer", count: d.campaigns.length },
           { value: "leads", label: "Leads", count: d.leads.total },
-          { value: "sperreliste", label: "Sperreliste", count: d.suppressions },
+          { value: "sperreliste", label: "Sperreliste", count: d.suppressions + d.excluded_orgs },
         ]}
       />
       {tab === "kampanjer" && <Campaigns campaigns={d.campaigns} onCreate={create} creating={busy === "new"} hasLeads={d.leads.total > 0} />}
       {tab === "leads" && <Leads d={d} />}
-      {tab === "sperreliste" && <Suppressions />}
+      {tab === "sperreliste" && (
+        <>
+          <ExcludedOrgs />
+          <Suppressions />
+        </>
+      )}
     </div>
   );
 }
@@ -342,6 +347,7 @@ function LeadStatus({ l }: { l: OutreachLead }) {
         <Badge tone="ok">Kunde</Badge>
       </Link>
     );
+  if (l.excluded) return <Badge tone="ok">Kunde fra før: {l.excluded}</Badge>;
   if (l.registered) return <Badge tone="ok">Registrert i Boligmappa</Badge>;
   if (l.org_form === "ENK") return <Badge>Enkeltperson</Badge>;
   if (l.clicked) return <Badge tone="accent">Klikket</Badge>;
@@ -356,6 +362,114 @@ function LeadStatus({ l }: { l: OutreachLead }) {
 }
 
 // ─── Sperreliste ─────────────────────────────────────────────────────────────
+
+/** Kunder fra før, f.eks. hos LAFT. Sperres på org.nr, så alle adressene deres er med. */
+function ExcludedOrgs() {
+  const q = useQuery({ queryKey: ["admin", "outreach", "excluded-orgs"], queryFn: () => api<OutreachExcludedOrg[]>("/admin/outreach/excluded-orgs") });
+  const { run, busy } = useAdminAction();
+  const { confirm, dialog } = useConfirm();
+  const [nrs, setNrs] = useState("");
+  const [reason, setReason] = useState("LAFT-kunde");
+  const [search, setSearch] = useState("");
+  const [open, setOpen] = useState(false);
+
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const r = await run(
+      "add-orgs",
+      () => api<{ added: number; stopped: number; locked: number }>("/admin/outreach/excluded-orgs", { body: { orgNrs: nrs, reason: reason.trim() } }),
+      (r) => `La til ${r.added}${r.stopped ? `, stoppet ${r.stopped} i kø` : ""}${r.locked ? `, stengte ${r.locked} ${r.locked === 1 ? "konto" : "kontoer"}` : ""}`,
+    );
+    if (r) setNrs("");
+  };
+
+  const term = search.trim().toLocaleLowerCase("nb");
+  const rows = (q.data ?? []).filter((o) => !term || o.org_nr.includes(term.replace(/\s/g, "")) || o.name?.toLocaleLowerCase("nb").includes(term) || o.reason.toLocaleLowerCase("nb").includes(term));
+
+  return (
+    <Card padded={false} className="mb-6 overflow-hidden">
+      {dialog}
+      <SectionTitle
+        action={
+          q.data?.length ? (
+            <Button size="sm" variant="ghost" onClick={() => setOpen(!open)}>
+              {open ? "Skjul listen" : `Vis alle ${q.data.length}`}
+            </Button>
+          ) : undefined
+        }
+      >
+        Kunder fra før
+      </SectionTitle>
+      <div className="px-4 pb-4">
+        <p className="mb-3 text-[13px] text-muted">
+          Virksomheter som allerede er kunder, f.eks. hos LAFT. De får aldri salgs-e-post, uansett adresse, og det som står i kø til dem stoppes med en gang.
+          De kommer heller ikke inn i Plank: innloggingen viser dem til LAFT Kommune, godkjente forespørsler avslås, og kontoer som finnes fra før stenges
+          (dataene beholdes). Fjerner du en virksomhet fra lista, åpnes kontoen igjen.
+        </p>
+        <form onSubmit={add} className="grid gap-3 @3xl:grid-cols-[1fr_12rem_auto] @3xl:items-end">
+          <Field label="Organisasjonsnumre" hint="Lim inn ett eller mange, f.eks. en kolonne fra et regneark">
+            <Textarea value={nrs} onChange={(e) => setNrs(e.target.value)} rows={2} placeholder="944117784, 964949859 …" />
+          </Field>
+          <Field label="Årsak">
+            <Input value={reason} onChange={(e) => setReason(e.target.value)} required />
+          </Field>
+          <Button type="submit" icon={<Ban className="size-4" />} loading={busy === "add-orgs"} disabled={!nrs.trim() || !reason.trim()}>
+            Legg til
+          </Button>
+        </form>
+      </div>
+      {q.error ? (
+        <ErrorState error={q.error} />
+      ) : open && q.data ? (
+        <>
+          <div className="border-t border-line px-4 py-3">
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Søk på navn, org.nr eller årsak" className="max-w-xs" />
+          </div>
+          <Table minWidth={640}>
+            <thead className="border-b border-line">
+              <tr>
+                <Th>Virksomhet</Th>
+                <Th>Årsak</Th>
+                <Th>Lagt til</Th>
+                <Th />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((o) => (
+                <tr key={o.org_nr} className="border-b border-line last:border-0">
+                  <Td>
+                    <div className="font-medium">{o.name ?? <span className="text-muted">Ukjent navn</span>}</div>
+                    <div className="text-[12px] text-muted">{formatOrgNr(o.org_nr)}</div>
+                  </Td>
+                  <Td>
+                    <Badge tone="ok">{o.reason}</Badge>
+                  </Td>
+                  <Td className="text-[12.5px] text-ink-2">
+                    <Ago at={o.created_at} />
+                    {o.created_by && <div className="text-[12px] text-muted">{o.created_by}</div>}
+                  </Td>
+                  <Td className="text-right">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      loading={busy === o.org_nr}
+                      onClick={async () => {
+                        const yes = await confirm({ title: `Fjerne ${o.name ?? o.org_nr}?`, message: "Virksomheten kan da få salgs-e-post igjen og logge inn i Plank. En konto som ble stengt fordi den sto på lista, åpnes igjen.", confirm: "Fjern" });
+                        if (yes) await run(o.org_nr, () => api(`/admin/outreach/excluded-orgs/${o.org_nr}`, { method: "DELETE" }), "Fjernet");
+                      }}
+                    >
+                      Fjern
+                    </Button>
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </>
+      ) : null}
+    </Card>
+  );
+}
 
 const REASON: Record<OutreachSuppression["reason"], { label: string; tone: Tone }> = {
   unsubscribed: { label: "Meldt av", tone: "neutral" },

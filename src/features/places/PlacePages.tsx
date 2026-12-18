@@ -56,7 +56,7 @@ export function usePageTab(tabs: Artifact[]) {
 }
 
 /** En side vist inne i stedet, som fane */
-export function PlacePageView({ artifact }: { artifact: Artifact }) {
+export function PlacePageView({ artifact }: { artifact: Pick<Artifact, "title" | "id" | "current_version" | "building_id" | "property_id" | "part_id" | "floor_id" | "room_id"> }) {
   const { orgId, org } = useOrg();
   const html = useOrgQuery<{ html: string; version: number }>(`/artifacts/${artifact.id}/html?version=${artifact.current_version}`);
   return (

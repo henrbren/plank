@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Ban, Building2, Eye, Lock, LockOpen, LogIn, Trash2, UserPlus } from "lucide-react";
-import { PLAN_IDS, PLANS, type AdminOrg, type AdminOrgDetail, type OrgDomain, type PlanId, type Role } from "@shared/types";
+import { ArrowLeft, Ban, Building2, Eye, Landmark, Lock, LockOpen, LogIn, Trash2, UserPlus } from "lucide-react";
+import { PLANS, SELF_SERVE_PLAN_IDS, type AdminOrg, type AdminOrgDetail, type OrgDomain, type PlanId, type Role } from "@shared/types";
 import { BRANDS, type BrandId } from "@shared/brand";
-import { Badge, Button, ButtonLink, Card, ErrorState, Field, Input, KeyValues, Loading, Modal, PageHeader, Select, Stat, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Badge, Button, ButtonLink, Card, cn, ErrorState, Field, Input, KeyValues, Loading, Modal, PageHeader, Select, Stat, Tabs, useConfirm, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
 import { formatDate, formatDateTime, formatNumber, formatOre, formatOrgNr } from "@/lib/format";
 import { Ago, errorText, Muted, ROLE_LABEL, SectionTitle, StatusBadge, toInvoice, useAdminAction, useImpersonate } from "./shared";
@@ -429,7 +429,7 @@ function Billing({ d }: { d: AdminOrgDetail }) {
   const { run, busy } = useAdminAction();
   const [limit, setLimit] = useState(org.building_limit);
   const [note, setNote] = useState(org.billing_note ?? "");
-  const [plan, setPlan] = useState<PlanId>(org.plan);
+  const [plan, setPlan] = useState<PlanId>(org.plan === "kommune" ? "standard" : org.plan);
   const [amount, setAmount] = useState(500);
   const [months, setMonths] = useState(12);
   const [creditNote, setCreditNote] = useState("");
@@ -437,7 +437,8 @@ function Billing({ d }: { d: AdminOrgDetail }) {
 
   return (
     <div className="space-y-5">
-      <Card className="p-5">
+      <KommunePanel key={`${org.plan}-${org.billing_status}`} org={org} />
+      <Card className={cn("p-5", org.plan === "kommune" && org.billing_status === "active" && "hidden")}>
         <h3 className="mb-1 text-[13.5px] font-semibold">Plan, kvote og avtale</h3>
         <p className="mb-4 text-[13px] text-muted">
           {org.stripe_subscription_id
@@ -448,7 +449,7 @@ function Billing({ d }: { d: AdminOrgDetail }) {
           {!org.stripe_subscription_id && (
             <Field label="Plan" className="sm:w-40">
               <Select value={plan} onChange={(e) => setPlan(e.target.value as PlanId)}>
-                {PLAN_IDS.map((id) => (
+                {SELF_SERVE_PLAN_IDS.map((id) => (
                   <option key={id} value={id}>
                     {PLANS[id].name}
                   </option>
@@ -531,6 +532,75 @@ function Billing({ d }: { d: AdminOrgDetail }) {
         )}
       </Card>
     </div>
+  );
+}
+
+/** Kommunepakken slås på her etter at prisen er avtalt. Notatet er avtalen, og kunden ser det under Abonnement. */
+function KommunePanel({ org }: { org: AdminOrg }) {
+  const { run, busy } = useAdminAction();
+  const { confirm, dialog } = useConfirm();
+  const active = org.plan === "kommune" && org.billing_status === "active";
+  const [note, setNote] = useState(active ? (org.billing_note ?? "") : "");
+  const stripe = Boolean(org.stripe_subscription_id) && (org.billing_status === "active" || org.billing_status === "past_due");
+  const save = (on: boolean) =>
+    run(
+      "kommune",
+      () => api(`/admin/orgs/${org.id}/kommunepakke`, { method: "PUT", body: { on, note: note.trim() || null } }),
+      on ? (active ? "Avtalen er lagret" : "Kommunepakken er slått på") : "Kommunepakken er avsluttet",
+    );
+
+  return (
+    <Card className={cn("p-5", active && "border-ok/40")}>
+      <div className="mb-1 flex flex-wrap items-center gap-2">
+        <Landmark className="size-4 text-accent" />
+        <h3 className="text-[13.5px] font-semibold">Kommunepakke</h3>
+        {active ? (
+          <Badge tone="ok" dot>
+            På
+          </Badge>
+        ) : (
+          <Badge tone="neutral">Av</Badge>
+        )}
+        {org.public_sector === 1 && <Badge tone="info">Offentlig i Brønnøysund</Badge>}
+        {org.quote_requested_at && !active && <Badge tone="accent">Ba om tilbud {formatDate(org.quote_requested_at)}</Badge>}
+      </div>
+      <p className="mb-4 text-[13px] text-muted">
+        {active
+          ? "Avtalt abonnement uten Stripe. Alle bygg, AI-bruken faktureres ikke, og vi fakturerer etter avtalen. Slås det av, går kontoen tilbake til prøve uten at noe slettes."
+          : "Slå på når prisen er avtalt. Kunden får alle bygg og fri AI-bruk med en gang, dokumentene som venter, leses, og eieren får e-post. Vi fakturerer selv etter avtalen."}
+        {stripe && " Kunden har et aktivt Stripe-abonnement, som må avsluttes i Stripe først."}
+      </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+        <Field label="Avtale" className="flex-1" hint="Pris, periode og kontaktperson. Kunden ser notatet under Abonnement.">
+          <Input value={note} placeholder="F.eks. 120 000 kr/år ekskl. mva, 1.1.2027–31.12.2027, faktura til ressursnr. 4512" onChange={(e) => setNote(e.target.value)} />
+        </Field>
+        {active ? (
+          <div className="flex gap-2">
+            <Button loading={busy === "kommune"} onClick={() => void save(true)}>
+              Lagre avtalen
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={busy === "kommune"}
+              onClick={() =>
+                void confirm({
+                  title: "Avslutte kommunepakken?",
+                  confirm: "Avslutt",
+                  message: `${org.name} går tilbake til prøve: AI-en leser ikke flere dokumenter, og agentene stopper når den gratis bruken er brukt opp. Ingenting slettes.`,
+                }).then((ok) => ok && save(false))
+              }
+            >
+              Avslutt
+            </Button>
+          </div>
+        ) : (
+          <Button variant="accent" loading={busy === "kommune"} disabled={stripe} onClick={() => void save(true)}>
+            Slå på kommunepakken
+          </Button>
+        )}
+      </div>
+      {dialog}
+    </Card>
   );
 }
 

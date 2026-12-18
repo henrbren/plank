@@ -36,6 +36,7 @@ import { emailConfigured } from "./lib/email";
 import { brandOf } from "./lib/brand";
 import { hooks } from "./routes/hooks";
 import { syncAccessRequests } from "./services/accessRequests";
+import { lockLaftCustomers } from "./services/laftCustomers";
 import { help } from "./routes/help";
 import { share } from "./routes/share";
 import { supplier, supplierAccess } from "./routes/supplier";
@@ -168,6 +169,7 @@ export default {
         await notifySpendLimits(env).catch((err) => console.error("Varsel om AI-grense feilet", err));
         await keepLaftAlive(env).catch((err) => console.error("LAFT-fornyelse feilet", err));
         await syncAccessRequests(env).catch((err) => console.error("Synk av tilgangsforespørsler feilet", err));
+        await lockLaftCustomers(env).catch((err) => console.error("Stenging av LAFT-kunder feilet", err));
         await runAutoImports(env, ctx).catch((err) => console.error("Automatisk Boligmappa-henting feilet", err));
         await processLegacyQueue(env, ctx).catch((err) => console.error("Flytting fra Næringsmappa feilet", err));
         await refreshGrantedBuildings(env).catch((err) => console.error("Sjekk av tilgangslistene i boligmappa-ms feilet", err));

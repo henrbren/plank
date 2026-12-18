@@ -1,3 +1,5 @@
+import { modelTarget } from "@shared/ifc";
+
 const dateFmt = new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "short", year: "numeric" });
 const dateTimeFmt = new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const rtf = new Intl.RelativeTimeFormat("nb-NO", { numeric: "auto" });
@@ -149,6 +151,10 @@ function namedOrEntity(orgId: string, type: string, id: string): string {
 export function resolvePlankHref(orgId: string, href: string): string | null {
   const raw = href.trim();
   if (/^plank:/i.test(raw)) {
+    if (/^plank:\/\/model\//i.test(raw)) {
+      const model = modelTarget(raw);
+      return model ? `${entityPath(orgId, "model", model.document)}${model.element ? `?element=${model.element}` : ""}` : null;
+    }
     const named = /^plank:\/\/(?:nav|page|side)\/([^/?#]+)/i.exec(raw);
     if (named) return appHref(orgId, decodeURIComponent(named[1]!));
     const bare = /^plank:\/\/([^/?#]+)$/i.exec(raw);

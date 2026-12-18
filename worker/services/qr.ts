@@ -8,6 +8,7 @@ import { emailConfigured, faultReportEmail, sendEmail } from "../lib/email";
 import { ApiError, badRequest, notFound } from "../lib/http";
 import { newId, now, randomToken, truncate } from "../lib/util";
 import { BRANDS, type BrandId } from "../../shared/brand";
+import { SUPPLIER_PORTAL } from "../../shared/features";
 import {
   partLabel,
   QR_TARGET_LABEL,
@@ -497,7 +498,7 @@ export async function scanQr(env: Env, ctx: { waitUntil(p: Promise<unknown>): vo
   );
   const member = userId ? await memberSees(env, row.org_id, userId, target.loc) : false;
   const supplier =
-    userId && !member
+    SUPPLIER_PORTAL && userId && !member
       ? await first<{ id: string; name: string }>(
           env.DB,
           `SELECT s.id, s.name FROM supplier_members sm JOIN suppliers s ON s.id = sm.supplier_id
